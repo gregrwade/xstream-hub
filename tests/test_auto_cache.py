@@ -91,7 +91,7 @@ def _backdate_file(path: Path, age_seconds: float) -> None:
 class TestAutoCacheProvider(unittest.TestCase):
     def test_defaults_and_registration(self) -> None:
         self.assertEqual(DEFAULT_PROVIDER, "auto")
-        self.assertEqual(DEFAULT_MAX_AGE, 3600.0)
+        self.assertEqual(DEFAULT_MAX_AGE, 86400.0)
         self.assertIn("auto", list_providers())
 
     def test_local_cache_raises_when_expired(self) -> None:
@@ -179,6 +179,50 @@ class TestAutoCacheProvider(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertEqual(json_loads_name(stdout.getvalue()), "Action")
                 self.assertTrue((Path(tmp) / "categories_vod.json").is_file())
+
+    def test_stale_while_revalidate_returns_stale_and_refreshes_in_background(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            spy = SpyRemoteProvider()
+            auto = AutoCacheProvider(
+                cache_dir=tmp,
+                remote_provider=spy,
+                max_age=60,
+            )
+            # 1. Cold miss -> v1
+            self.assertEqual(auto.get_categories(ContentType.VOD)[0].name, "Cat v1")
+            self.assertEqual(len(spy.calls), 1)
+
+            # 2. Expire cache file and bump remote to v2
+            cat_file = Path(tmp) / "categories_vod.json"
+            _backdate_file(cat_file, 120)
+            spy.version = 2
+
+            # Immediate call returns stale v1 without blocking
+            stale_cats = auto.get_categories(ContentType.VOD)
+            self.assertEqual(stale_cats[0].name, "Cat v1")
+
+            # Wait briefly for background refresh to write v2
+            for _ in range(40):
+                if len(spy.calls) >= 2:
+                    break
+                time.sleep(0.02)
+            # Touch wait for file write to complete
+            for _ in range(40):
+                fresh_cats = auto.get_categories(ContentType.VOD)
+                if fresh_cats[0].name == "Cat v2":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(auto.get_categories(ContentType.VOD)[0].name, "Cat v2")
+
+    def test_empty_full_list_cache_does_not_block_category_fetch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            spy = SpyRemoteProvider()
+            (Path(tmp) / "list_series.json").write_text("[]\n", encoding="utf-8")
+            auto = AutoCacheProvider(cache_dir=tmp, remote_provider=spy, max_age=3600)
+            items = auto.list_shows(ContentType.SERIES, category_id="848")
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0].id, "301")
+            self.assertTrue((Path(tmp) / "list_series_cat_848.json").is_file())
 
 
 def json_loads_name(raw: str) -> str:

@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import logging
+import mimetypes
 import os
+import shutil
+import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +58,9 @@ _BASE_TEMPLATE = """<!doctype html>
       <a href="/" style="color:#2563eb;text-decoration:none;margin-right:1rem;">Media Library</a>
       <a href="/iptv" style="color:#2563eb;text-decoration:none;margin-right:1rem;">Browse IPTV</a>
       <a href="/downloads" style="color:#2563eb;text-decoration:none;margin-right:1rem;">Downloads</a>
+      <form method="post" action="/cache/clear" style="display:inline;margin:0 0.75rem 0 0;">
+        <button type="submit" style="background:#6b7280;padding:0.2rem 0.5rem;font-size:0.8rem;" title="Clear TVMaze, season/VOD, and IPTV metadata caches (keeps library and media files)">Clear Cache</button>
+      </form>
       provider: {{ provider_name }}
     </span>
   </header>
@@ -90,16 +98,42 @@ def _render_page(
 def create_app(service: XstreamService | None = None) -> Any:
     """Create and configure the Flask WSGI application."""
     try:
-        from flask import Flask, Response, jsonify, redirect, render_template_string, request
+        from flask import Flask, Response, g, jsonify, redirect, render_template_string, request, send_file
     except ImportError as exc:
         raise RuntimeError(
             "Flask is required for the web UI. Install with: pip install -e '.[web]'"
         ) from exc
 
     configure_logging()
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)
+    web_logger = logging.getLogger("xstream_util.web")
     os.environ.setdefault("XSTREAM_WORKER_STDERR", "1")
     svc = service or XstreamService.from_config()
+    web_logger.info(
+        "Startup config: file=%s provider=%s profile=%s data_dir=%s cache_dir=%s downloads_dir=%s",
+        svc.config.config_path or "(none)",
+        svc.provider_name,
+        svc.config.profile or "(default)",
+        svc.config.data_dir or str(svc.base_cache_dir.resolve()),
+        str(svc.cache_dir.resolve()),
+        str(Path(svc.config.downloads_dir).resolve()),
+    )
+    svc.refresh_expired_caches_async()
     app = Flask(__name__)
+
+    @app.before_request
+    def _log_request_start() -> None:
+        g._req_start = time.perf_counter()
+        target = request.full_path.rstrip("?")
+        web_logger.info("--> %s %s", request.method, target)
+
+    @app.after_request
+    def _log_request_end(response: Any) -> Any:
+        start = getattr(g, "_req_start", None)
+        elapsed_ms = (time.perf_counter() - start) * 1000.0 if start is not None else 0.0
+        target = request.full_path.rstrip("?")
+        web_logger.info("<-- %s %s %s (%.1fms)", request.method, target, response.status_code, elapsed_ms)
+        return response
 
     @app.errorhandler(NotFoundError)
     def handle_not_found(exc: NotFoundError) -> tuple[str, int]:
@@ -143,6 +177,8 @@ def create_app(service: XstreamService | None = None) -> Any:
             }
             for o in svc.list_orphaned_media()
         ]
+        importable_count = sum(1 for o in orphans if o.get("can_import"))
+        invalid_count = len(orphans) - importable_count
         body = """
         <h1>Media Library</h1>
         <p class="meta">Bookmarked movies and series (matched by canonical slug across IPTV services).</p>
@@ -208,21 +244,53 @@ def create_app(service: XstreamService | None = None) -> Any:
 
         <h2>Orphaned Files ({{ orphans | length }})</h2>
         <p class="meta">Downloaded files not currently linked to a bookmarked library entry.</p>
+        {% if importable_count or invalid_count %}
+        <div style="display:flex;gap:0.5rem;align-items:center;margin:0.5rem 0;">
+          {% if importable_count %}
+          <form method="post" action="/orphans/bookmark-all" style="margin:0;">
+            <input type="hidden" name="next" value="/">
+            <button type="submit">Add All ({{ importable_count }})</button>
+          </form>
+          {% endif %}
+          {% if invalid_count %}
+          <form method="post" action="/orphans/delete-invalid" style="margin:0;">
+            <input type="hidden" name="next" value="/">
+            <button type="submit" style="background:#dc2626;">Delete All Invalid ({{ invalid_count }})</button>
+          </form>
+          {% endif %}
+        </div>
+        {% endif %}
         <ul class="tree">
           {% if not orphans %}
           <li><span class="meta">No orphaned files.</span></li>
           {% endif %}
           {% for o in orphans %}
           <li>
-            <span>
-              <code>{{ o.filename }}</code>
-              <span class="meta">({{ o.content_type }} &middot; {{ o.size_human }})</span>
-            </span>
-            <span style="display:flex;gap:0.4rem;align-items:center;">
-              <form method="post" action="/media/{{ o.slug }}/bookmark" style="margin:0;">
+            <div style="min-width:0;">
+              <div>
+                <code>{{ o.rel_path or o.filename }}</code>
+                <span class="meta">({{ o.size_human }})</span>
+              </div>
+              {% if o.can_import %}
+              <div class="meta">
+                Import as: <code>{{ o.proposed_rel_path }}</code>
+                ({{ o.guessed_type }} &middot; &ldquo;{{ o.guessed_title }}&rdquo;{% if o.guessed_season is not none %} &middot; S{{ '%02d' % o.guessed_season }}E{{ '%02d' % o.guessed_episode }}{% endif %}{% if o.guessed_language %} &middot; lang: {{ o.guessed_language }}{% endif %})
+              </div>
+              {% else %}
+              <div class="meta" style="color:#b91c1c;">Cannot add to library: {{ o.guess_reason }}</div>
+              {% endif %}
+            </div>
+            <span style="display:flex;gap:0.4rem;align-items:center;flex-shrink:0;white-space:nowrap;">
+              {% if o.can_import %}
+              <form method="post" action="/orphans/bookmark" style="margin:0;">
+                <input type="hidden" name="rel_path" value="{{ o.rel_path }}">
+                <input type="hidden" name="next" value="/">
                 <button type="submit">Add to Library</button>
               </form>
-              <form method="post" action="/media/{{ o.slug }}/delete" style="margin:0;">
+              {% endif %}
+              <a class="btn" style="background:#0f766e;" href="/preview?path={{ o.rel_path | urlencode }}&amp;next=/">Preview</a>
+              <form method="post" action="/orphans/delete" style="margin:0;">
+                <input type="hidden" name="rel_path" value="{{ o.rel_path }}">
                 <input type="hidden" name="next" value="/">
                 <button type="submit" style="background:#dc2626;">Delete File</button>
               </form>
@@ -242,6 +310,8 @@ def create_app(service: XstreamService | None = None) -> Any:
             movies=movies,
             other_items=other_items,
             orphans=orphans,
+            importable_count=importable_count,
+            invalid_count=invalid_count,
         )
 
     @app.get("/iptv")
@@ -291,8 +361,187 @@ def create_app(service: XstreamService | None = None) -> Any:
 
     @app.post("/media/<item_slug>/bookmark")
     def web_bookmark_orphan(item_slug: str) -> Any:
-        entry = svc.bookmark_orphan(item_slug)
-        return redirect(f"/library/{entry['slug']}", code=303)
+        svc.bookmark_orphan(item_slug)
+        next_url = (request.form.get("next") or request.referrer or "/").strip()
+        if not next_url.startswith("/"):
+            next_url = "/"
+        return redirect(next_url, code=303)
+
+    @app.post("/orphans/bookmark")
+    def web_bookmark_orphan_by_path() -> Any:
+        rel_path = (request.form.get("rel_path") or "").strip()
+        if not rel_path:
+            raise ValueError("Missing rel_path")
+        svc.bookmark_orphan(rel_path)
+        next_url = (request.form.get("next") or "/").strip()
+        if not next_url.startswith("/"):
+            next_url = "/"
+        return redirect(next_url, code=303)
+
+    @app.post("/orphans/delete")
+    def web_delete_orphan_by_path() -> Any:
+        rel_path = (request.form.get("rel_path") or "").strip()
+        if not rel_path:
+            raise ValueError("Missing rel_path")
+        svc.delete_orphan_file(rel_path)
+        next_url = (request.form.get("next") or "/").strip()
+        if not next_url.startswith("/"):
+            next_url = "/"
+        return redirect(next_url, code=303)
+
+    @app.post("/orphans/bookmark-all")
+    def web_bookmark_all_orphans() -> Any:
+        svc.bookmark_all_importable_orphans()
+        next_url = (request.form.get("next") or "/").strip()
+        if not next_url.startswith("/"):
+            next_url = "/"
+        return redirect(next_url, code=303)
+
+    def _resolve_media_file(rel_path: str) -> Path:
+        if not rel_path:
+            raise ValueError("Missing 'path'")
+        root = Path(svc.config.downloads_dir).resolve()
+        target = (root / rel_path).resolve()
+        if target == root or root not in target.parents:
+            raise ValueError(f"Invalid media path: {rel_path!r}")
+        if not target.is_file():
+            raise NotFoundError(f"Media file not found: {rel_path!r}")
+        return target
+
+    @app.get("/preview")
+    def preview_media() -> str:
+        rel_path = (request.args.get("path") or "").strip()
+        target = _resolve_media_file(rel_path)
+        next_url = (request.args.get("next") or "/").strip()
+        if not next_url.startswith("/"):
+            next_url = "/"
+        transcode_param = request.args.get("transcode")
+        ext = target.suffix.lower()
+        will_transcode = bool(
+            shutil.which("ffmpeg")
+            and transcode_param != "0"
+            and (transcode_param == "1" or ext in (".mkv", ".avi", ".mov", ".ts"))
+        )
+        stream_qs = f"path={rel_path}"
+        if transcode_param in ("0", "1"):
+            stream_qs_suffix = transcode_param
+        else:
+            stream_qs_suffix = None
+        body = """
+        <h1>Preview</h1>
+        <p class="meta">File: <code>{{ rel_path }}</code></p>
+        <div class="card">
+          <video controls preload="metadata" style="width:100%;max-height:75vh;background:#000;border-radius:6px;">
+            <source src="/media/stream?path={{ rel_path | urlencode }}{% if transcode_param %}&amp;transcode={{ transcode_param }}{% endif %}">
+            Your browser does not support HTML5 video playback.
+          </video>
+          <p class="meta" style="margin-top:0.5rem;">
+            {% if will_transcode %}
+              Streaming with live AAC audio transcoding via <code>ffmpeg</code> (video stream copied untouched).
+              <a href="/preview?path={{ rel_path | urlencode }}&amp;transcode=0&amp;next={{ next_url | urlencode }}">Switch to direct stream</a>
+            {% else %}
+              Direct stream (no transcoding).
+              {% if has_ffmpeg %}
+              <a href="/preview?path={{ rel_path | urlencode }}&amp;transcode=1&amp;next={{ next_url | urlencode }}">Try live AAC audio transcode</a>
+              {% endif %}
+            {% endif %}
+          </p>
+          <p style="margin-bottom:0;"><a class="btn" href="{{ next_url }}">Back</a></p>
+        </div>
+        """
+        return _render_page(
+            render_template_string,
+            title=f"Preview: {Path(rel_path).name}",
+            provider_name=svc.provider_name,
+            breadcrumbs=[("Media Library", "/"), ("Preview", None)],
+            body_template=body,
+            rel_path=rel_path,
+            next_url=next_url,
+            will_transcode=will_transcode,
+            has_ffmpeg=bool(shutil.which("ffmpeg")),
+            transcode_param=stream_qs_suffix,
+        )
+
+    @app.get("/media/stream")
+    def stream_media_file() -> Any:
+        rel_path = (request.args.get("path") or "").strip()
+        target = _resolve_media_file(rel_path)
+        ext = target.suffix.lower()
+        transcode_param = request.args.get("transcode")
+        ffmpeg_bin = shutil.which("ffmpeg")
+        should_transcode = bool(
+            ffmpeg_bin
+            and transcode_param != "0"
+            and (transcode_param == "1" or ext in (".mkv", ".avi", ".mov", ".ts"))
+        )
+        if should_transcode and ffmpeg_bin:
+            cmd = [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(target),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-ac",
+                "2",
+                "-f",
+                "mp4",
+                "-movflags",
+                "frag_keyframe+empty_moov+default_base_moof",
+                "pipe:1",
+            ]
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+            )
+
+            def _generate() -> Any:
+                try:
+                    assert proc.stdout is not None
+                    while True:
+                        chunk = proc.stdout.read(65536)
+                        if not chunk:
+                            break
+                        yield chunk
+                finally:
+                    if proc.stdout is not None:
+                        proc.stdout.close()
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+
+            return Response(_generate(), mimetype="video/mp4")
+
+        if ext == ".mkv":
+            mime = "video/x-matroska"
+        elif ext == ".mp4":
+            mime = "video/mp4"
+        else:
+            mime = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        return send_file(target, mimetype=mime, conditional=True)
+
+    @app.post("/orphans/delete-invalid")
+    def web_delete_invalid_orphans() -> Any:
+        svc.delete_all_invalid_orphans()
+        next_url = (request.form.get("next") or "/").strip()
+        if not next_url.startswith("/"):
+            next_url = "/"
+        return redirect(next_url, code=303)
 
     @app.get("/library/<slug>")
     def library_detail(slug: str) -> str:
@@ -318,12 +567,15 @@ def create_app(service: XstreamService | None = None) -> Any:
               </div>
             </div>
             {% if data.local %}
-            <div class="downloaded" style="padding:0.6rem;display:flex;justify-content:space-between;align-items:center;">
-              <span>Local file: <code>{{ data.local.filename }}</code></span>
-              <form method="post" action="/media/{{ bookmark.slug }}/delete" style="margin:0;">
-                <input type="hidden" name="next" value="/library/{{ bookmark.slug }}">
-                <button type="submit" style="background:#dc2626;">Delete File</button>
-              </form>
+            <div class="downloaded" style="padding:0.6rem;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+              <span>Local file: <code>{{ data.local.rel_path or data.local.filename }}</code></span>
+              <span style="display:flex;gap:0.4rem;align-items:center;flex-shrink:0;">
+                <a class="btn" style="background:#0f766e;" href="/preview?path={{ (data.local.rel_path or data.local.filename) | urlencode }}&amp;next={{ ('/library/' + bookmark.slug) | urlencode }}">Preview</a>
+                <form method="post" action="/media/{{ bookmark.slug }}/delete" style="margin:0;">
+                  <input type="hidden" name="next" value="/library/{{ bookmark.slug }}">
+                  <button type="submit" style="background:#dc2626;">Delete File</button>
+                </form>
+              </span>
             </div>
             {% endif %}
             {% if not data.downloaded %}
@@ -392,6 +644,9 @@ def create_app(service: XstreamService | None = None) -> Any:
             </div>
             <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;">
               {% if ep.downloaded %}
+                {% if ep.local %}
+                <a class="btn" style="background:#0f766e;" href="/preview?path={{ (ep.local.rel_path or ep.local.filename) | urlencode }}&amp;next={{ ('/library/' + bookmark.slug + '?season=' + (data.selected_season | string)) | urlencode }}">Preview</a>
+                {% endif %}
                 <form method="post" action="/media/{{ ep.episode_slug }}/delete" style="margin:0;">
                   <input type="hidden" name="next" value="/library/{{ bookmark.slug }}?season={{ data.selected_season }}">
                   <button type="submit" style="background:#dc2626;">Delete File</button>
@@ -713,6 +968,12 @@ def create_app(service: XstreamService | None = None) -> Any:
     def web_dismiss_download(token: str) -> Any:
         svc.dismiss_download(token)
         return redirect("/downloads", code=303)
+
+    @app.post("/cache/clear")
+    def web_clear_cache() -> Any:
+        svc.clear_non_media_caches()
+        target = request.referrer or "/"
+        return redirect(target, code=303)
 
     @app.post("/api/v1/downloads")
     def api_start_download() -> tuple[Any, int]:

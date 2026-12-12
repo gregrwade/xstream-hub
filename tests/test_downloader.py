@@ -102,14 +102,17 @@ class TestDownloader(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             valid = resolve_download_path(root, "the_expanse_s01e01.mkv")
-            self.assertEqual(valid, root.resolve() / "the_expanse_s01e01.mkv")
+            self.assertEqual(valid, root.resolve() / "the_expanse" / "the_expanse_s01e01.mkv")
+
+            valid_movie = resolve_download_path(root, "thunderbolts.mkv")
+            self.assertEqual(valid_movie, root.resolve() / "thunderbolts" / "thunderbolts.mkv")
 
             valid_no_ext = resolve_download_path(
                 root,
                 "the_expanse_s01e01",
                 fallback_url="http://example.com/series/u/p/30101.mp4",
             )
-            self.assertEqual(valid_no_ext, root.resolve() / "the_expanse_s01e01.mp4")
+            self.assertEqual(valid_no_ext, root.resolve() / "the_expanse" / "the_expanse_s01e01.mp4")
 
             for invalid in (
                 "shows/expanse_s01e01.mkv",
@@ -190,7 +193,10 @@ class TestDownloader(unittest.TestCase):
 
                 self.assertEqual(final_job["status"], "completed")
                 self.assertGreater(final_job["speed_bps"], 0)
-                self.assertEqual((dl_dir / "the_expanse_s01e01.mp4").read_bytes(), RangeMockHandler.payload)
+                self.assertEqual(
+                    (dl_dir / "the_expanse" / "the_expanse_s01e01.mp4").read_bytes(),
+                    RangeMockHandler.payload,
+                )
                 # Job JSON moved from downloads/<token>.json to media/the_expanse_s01e01.json
                 self.assertFalse((cache_dir / "downloads" / f"{token}.json").exists())
                 media_json = cache_dir / "media" / "the_expanse_s01e01.json"

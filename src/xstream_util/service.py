@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import re
 import shlex
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -21,7 +24,7 @@ from .cache import (
     cache_filename_metadata,
     write_cache_json,
 )
-from .config import ConnectionConfig, load_config
+from .config import ConnectionConfig, load_config, resolve_cache_dir
 from .downloader import (
     DownloadResult,
     cancel_download_job,
@@ -38,6 +41,7 @@ from .library import (
     bookmark_from_orphan,
     bookmark_show,
     clean_display_title,
+    delete_local_file_by_rel_path,
     delete_local_media,
     find_local_media,
     find_orphaned_media,
@@ -76,6 +80,7 @@ class XstreamService:
     ) -> None:
         self.config = config
         base_cache_dir = Path(cache_dir)
+        self.base_cache_dir = base_cache_dir
         self.cache_dir = (
             base_cache_dir / config.profile if config.profile else base_cache_dir
         )
@@ -99,6 +104,8 @@ class XstreamService:
         )
         self._should_write_cache = self.provider_name not in ("cache", "auto")
         self._skip_pattern = _compile_skip_pattern(config.skip_languages)
+        self._bg_refresh_lock = threading.Lock()
+        self._bg_refreshing: set[str] = set()
 
     def _is_skipped_text(self, text: str | None) -> bool:
         return bool(text and self._skip_pattern and self._skip_pattern.search(text))
@@ -114,10 +121,20 @@ class XstreamService:
         cls,
         config_path: str | Path | None = None,
         cli_overrides: dict[str, Any] | None = None,
-        cache_dir: str | Path = DEFAULT_CACHE_DIR,
+        cache_dir: str | Path | None = None,
+        data_dir: str | Path | None = None,
     ) -> XstreamService:
-        cfg = load_config(config_path=config_path, cli_overrides=cli_overrides)
-        return cls(config=cfg, cache_dir=cache_dir)
+        cfg = load_config(
+            config_path=config_path,
+            cli_overrides=cli_overrides,
+            data_dir=data_dir,
+        )
+        resolved_cache = resolve_cache_dir(
+            cache_dir=cache_dir,
+            data_dir=data_dir,
+            default_cache_dir=DEFAULT_CACHE_DIR,
+        )
+        return cls(config=cfg, cache_dir=resolved_cache)
 
     def authenticate(self) -> dict[str, Any]:
         logger.info("[%s] authenticate", self.provider_name)
@@ -166,11 +183,24 @@ class XstreamService:
         effective_category_id = (
             None if (category_id and category_id.lower() == "all") else category_id
         )
-        items = self.provider.list_shows(
-            content_type,
-            category_id=effective_category_id,
-            search=search,
-        )
+        if self._skip_pattern:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                items_fut = pool.submit(
+                    self.provider.list_shows,
+                    content_type,
+                    category_id=effective_category_id,
+                    search=search,
+                )
+                cats_fut = pool.submit(self._raw_category_names, content_type)
+                items = items_fut.result()
+                cat_names = cats_fut.result()
+        else:
+            items = self.provider.list_shows(
+                content_type,
+                category_id=effective_category_id,
+                search=search,
+            )
+            cat_names = {}
         if self._should_write_cache:
             write_cache_json(
                 self.cache_dir,
@@ -182,7 +212,6 @@ class XstreamService:
                 [i.to_dict() for i in items],
             )
         if self._skip_pattern:
-            cat_names = self._raw_category_names(content_type)
             items = [
                 i for i in items
                 if not self._is_skipped_text(i.name)
@@ -479,6 +508,46 @@ class XstreamService:
         logger.info("[%s] remove_bookmark slug=%s removed=%s", self.provider_name, slug, removed)
         return removed
 
+    def clear_non_media_caches(self) -> int:
+        """Clear TVMaze, season/VOD metadata, and provider JSON caches; keep media/library/downloads."""
+        removed = 0
+        # 1. Clear tvmaze, library_seasons, library_vod directories
+        dirs_to_clear: list[Path] = [self.tvmaze_dir, self.library_seasons_dir, self.library_vod_dir]
+        if self.base_cache_dir.is_dir():
+            for child in self.base_cache_dir.iterdir():
+                if child.is_dir() and child.name not in ("library", "media", "downloads", "tvmaze"):
+                    dirs_to_clear.extend([child / "library_seasons", child / "library_vod"])
+
+        for d in dirs_to_clear:
+            if not d.is_dir():
+                continue
+            for f in d.glob("*.json"):
+                if f.is_file():
+                    f.unlink()
+                    removed += 1
+
+        # 2. Clear provider cache files (categories_*, list_*, metadata_*) in cache_dir and profile dirs
+        provider_cache_roots: list[Path] = [self.cache_dir]
+        if self.base_cache_dir.is_dir():
+            provider_cache_roots.append(self.base_cache_dir)
+            for child in self.base_cache_dir.iterdir():
+                if child.is_dir() and child.name not in ("library", "media", "downloads", "tvmaze"):
+                    provider_cache_roots.append(child)
+
+        seen_files: set[Path] = set()
+        for root in provider_cache_roots:
+            if not root.is_dir():
+                continue
+            for pattern in ("categories_*.json", "list_*.json", "metadata_*.json"):
+                for f in root.glob(pattern):
+                    if f.is_file() and f not in seen_files:
+                        seen_files.add(f)
+                        f.unlink()
+                        removed += 1
+
+        logger.info("[%s] clear_non_media_caches -> removed %d files", self.provider_name, removed)
+        return removed
+
     def is_bookmarked(self, slug: str) -> bool:
         return (self.library_dir / f"{slug}.json").is_file()
 
@@ -513,6 +582,15 @@ class XstreamService:
         logger.info("[%s] delete_media slug=%s deleted=%s", self.provider_name, item_slug, deleted)
         return deleted
 
+    def delete_orphan_file(self, rel_path: str) -> bool:
+        deleted = delete_local_file_by_rel_path(
+            self.media_dir,
+            Path(self.config.downloads_dir),
+            rel_path,
+        )
+        logger.info("[%s] delete_orphan_file rel_path=%s deleted=%s", self.provider_name, rel_path, deleted)
+        return deleted
+
     def bookmark_orphan(self, item_slug: str) -> dict[str, Any]:
         entry = bookmark_from_orphan(
             self.library_dir,
@@ -528,6 +606,130 @@ class XstreamService:
         )
         return entry
 
+    def bookmark_all_importable_orphans(self) -> int:
+        orphans = self.list_orphaned_media()
+        imported = 0
+        for orphan in orphans:
+            if not orphan.get("can_import"):
+                continue
+            rel_path = str(orphan.get("rel_path") or orphan.get("slug") or "")
+            if not rel_path:
+                continue
+            try:
+                self.bookmark_orphan(rel_path)
+                imported += 1
+            except (ProviderError, ValueError):
+                continue
+        logger.info("[%s] bookmark_all_importable_orphans -> imported %d", self.provider_name, imported)
+        return imported
+
+    def delete_all_invalid_orphans(self) -> int:
+        orphans = self.list_orphaned_media()
+        deleted = 0
+        for orphan in orphans:
+            if orphan.get("can_import"):
+                continue
+            rel_path = str(orphan.get("rel_path") or "")
+            if not rel_path:
+                continue
+            try:
+                if self.delete_orphan_file(rel_path):
+                    deleted += 1
+            except ValueError:
+                continue
+        logger.info("[%s] delete_all_invalid_orphans -> deleted %d", self.provider_name, deleted)
+        return deleted
+
+    def _trigger_library_bg_refresh(self, key: str, fn: Callable[[], Any]) -> None:
+        with self._bg_refresh_lock:
+            if key in self._bg_refreshing:
+                return
+            self._bg_refreshing.add(key)
+
+        def _worker() -> None:
+            try:
+                fn()
+            except Exception as exc:
+                logger.warning("[%s] background refresh %s failed: %s", self.provider_name, key, exc)
+            finally:
+                with self._bg_refresh_lock:
+                    self._bg_refreshing.discard(key)
+
+        threading.Thread(target=_worker, name=f"lib-refresh-{key}", daemon=True).start()
+
+    def refresh_expired_caches_async(self) -> threading.Thread | None:
+        """Refresh existing expired provider and library caches in a background thread."""
+        if self.provider_name != "auto":
+            return None
+
+        now = time.time()
+        provider_ttl = float(self.config.max_age)
+        expired_provider_tasks: list[tuple[str, Callable[[], Any]]] = []
+
+        for ct in (ContentType.SERIES, ContentType.VOD):
+            cat_file = self.cache_dir / cache_filename_categories(ct)
+            if cat_file.is_file() and (now - cat_file.stat().st_mtime) > provider_ttl:
+                expired_provider_tasks.append(
+                    (cat_file.name, lambda c=ct: self.provider.get_categories(c, max_age=0))
+                )
+            list_file = self.cache_dir / cache_filename_list(ct)
+            if list_file.is_file() and (now - list_file.stat().st_mtime) > provider_ttl:
+                expired_provider_tasks.append(
+                    (list_file.name, lambda c=ct: self.provider.list_shows(c, max_age=0))
+                )
+
+        expired_series: list[str] = []
+        if self.library_seasons_dir.is_dir():
+            for f in sorted(self.library_seasons_dir.glob("*.json")):
+                if f.is_file() and (now - f.stat().st_mtime) > 86400.0:
+                    expired_series.append(f.stem)
+
+        expired_vod: list[str] = []
+        if self.library_vod_dir.is_dir():
+            for f in sorted(self.library_vod_dir.glob("*.json")):
+                if f.is_file() and (now - f.stat().st_mtime) > 86400.0:
+                    expired_vod.append(f.stem)
+
+        total_tasks = len(expired_provider_tasks) + len(expired_series) + len(expired_vod)
+        if total_tasks == 0:
+            logger.info("[%s] startup cache check: all existing caches are fresh", self.provider_name)
+            return None
+
+        def _worker() -> None:
+            t0 = time.perf_counter()
+            logger.info(
+                "[%s] startup cache refresh: %d provider, %d series, %d vod expired",
+                self.provider_name,
+                len(expired_provider_tasks),
+                len(expired_series),
+                len(expired_vod),
+            )
+            for name, fn in expired_provider_tasks:
+                try:
+                    fn()
+                except Exception as exc:
+                    logger.warning("[%s] startup refresh %s failed: %s", self.provider_name, name, exc)
+            for slug in expired_series:
+                try:
+                    self.get_library_series(slug, refresh=True)
+                except Exception as exc:
+                    logger.warning("[%s] startup refresh series=%s failed: %s", self.provider_name, slug, exc)
+            for slug in expired_vod:
+                try:
+                    self.get_library_vod(slug, refresh=True)
+                except Exception as exc:
+                    logger.warning("[%s] startup refresh vod=%s failed: %s", self.provider_name, slug, exc)
+            logger.info(
+                "[%s] startup cache refresh finished %d items in %.1fms",
+                self.provider_name,
+                total_tasks,
+                (time.perf_counter() - t0) * 1000.0,
+            )
+
+        thread = threading.Thread(target=_worker, name="xstream-startup-cache-refresh", daemon=True)
+        thread.start()
+        return thread
+
     def _load_cached_library_series(
         self,
         slug: str,
@@ -536,12 +738,12 @@ class XstreamService:
         dict[tuple[int, int], dict[str, Any]],
         list[dict[str, Any]],
         list[dict[str, Any]],
+        bool,
     ] | None:
         cache_file = self.library_seasons_dir / f"{slug}.json"
         if not cache_file.is_file():
             return None
-        if max_age >= 0 and (time.time() - cache_file.stat().st_mtime) > max_age:
-            return None
+        is_expired = max_age >= 0 and (time.time() - cache_file.stat().st_mtime) > max_age
         try:
             data = json.loads(cache_file.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -558,7 +760,7 @@ class XstreamService:
             if isinstance(ep, dict) and ep.get("season_num") is not None and ep.get("episode_num") is not None:
                 key = (int(ep["season_num"]), int(ep["episode_num"]))
                 ep_map[key] = ep
-        return ep_map, raw_matches, raw_links
+        return ep_map, raw_matches, raw_links, is_expired
 
     def _save_cached_library_series(
         self,
@@ -586,16 +788,59 @@ class XstreamService:
         refresh: bool = False,
         max_age: float = 86400.0,
     ) -> dict[str, Any]:
+        t_total = time.perf_counter()
         bookmark = get_bookmark(self.library_dir, slug)
         query = slug.replace("_", " ")
+        t_local = time.perf_counter()
         local = find_local_media(self.media_dir, Path(self.config.downloads_dir))
+        local_ms = (time.perf_counter() - t_local) * 1000.0
 
+        t_cache = time.perf_counter()
         cached = None if refresh else self._load_cached_library_series(slug, max_age=max_age)
+        cache_check_ms = (time.perf_counter() - t_cache) * 1000.0
         if cached is not None:
-            ep_map, iptv_matches, raw_iptv_links = cached
+            ep_map, iptv_matches, raw_iptv_links, is_expired = cached
+            if is_expired:
+                logger.info(
+                    "[%s] get_library_series slug=%s seasons_cache=STALE (%.1fms) local_scan=%.1fms -> serving stale & refreshing in background",
+                    self.provider_name,
+                    slug,
+                    cache_check_ms,
+                    local_ms,
+                )
+                self._trigger_library_bg_refresh(
+                    f"series:{slug}",
+                    lambda: self.get_library_series(slug, refresh=True),
+                )
+            else:
+                logger.info(
+                    "[%s] get_library_series slug=%s seasons_cache=HIT (%.1fms) local_scan=%.1fms",
+                    self.provider_name,
+                    slug,
+                    cache_check_ms,
+                    local_ms,
+                )
         else:
-            # 1. Canonical episodes from TVMaze (cached)
-            tvmaze_eps = fetch_show_episodes(query=query, cache_dir=self.tvmaze_dir, slug=slug)
+            # 1 & 2. Fetch TVMaze episodes and IPTV show candidates in parallel
+            def _fetch_tvmaze() -> tuple[list[Any], float]:
+                t0 = time.perf_counter()
+                eps = fetch_show_episodes(query=query, cache_dir=self.tvmaze_dir, slug=slug)
+                return eps, (time.perf_counter() - t0) * 1000.0
+
+            def _fetch_iptv_candidates() -> tuple[list[ShowItem], float]:
+                t0 = time.perf_counter()
+                try:
+                    cands = self.list_shows(ContentType.SERIES, search=query)
+                except ProviderError:
+                    cands = []
+                return cands, (time.perf_counter() - t0) * 1000.0
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                tv_fut = pool.submit(_fetch_tvmaze)
+                list_fut = pool.submit(_fetch_iptv_candidates)
+                tvmaze_eps, tv_ms = tv_fut.result()
+                candidates, list_ms = list_fut.result()
+
             ep_map = {}
             for ep in tvmaze_eps:
                 ep_map[(ep.season_num, ep.episode_num)] = {
@@ -605,26 +850,32 @@ class XstreamService:
                     "duration": ep.duration,
                 }
 
-            # 2. Dynamic IPTV search matched by canonical slug
             iptv_matches = []
             raw_iptv_links = []
             service_label = self.config.title or self.config.profile or self.provider_name
-            try:
-                candidates = self.list_shows(ContentType.SERIES, search=query)
-            except ProviderError:
-                candidates = []
 
             seen_show_ids: set[str] = set()
             seen_ep_urls: dict[tuple[int, int], set[str]] = {}
+            t_links_total = time.perf_counter()
             for show in candidates:
                 if show.id in seen_show_ids or canonical_slug(show.name) != slug:
                     continue
                 seen_show_ids.add(show.id)
                 iptv_matches.append({"id": show.id, "name": show.name, "service": service_label})
+                t_one = time.perf_counter()
                 try:
                     links = self.get_stream_links(ContentType.SERIES, show.id)
                 except ProviderError:
                     continue
+                logger.info(
+                    "[%s] get_library_series slug=%s iptv_match id=%s (%s) -> %d links in %.1fms",
+                    self.provider_name,
+                    slug,
+                    show.id,
+                    show.name,
+                    len(links),
+                    (time.perf_counter() - t_one) * 1000.0,
+                )
                 for lnk in links:
                     if lnk.season_num is None or lnk.episode_num is None:
                         continue
@@ -647,8 +898,25 @@ class XstreamService:
                             "link": lnk.to_dict(),
                         }
                     )
+            links_ms = (time.perf_counter() - t_links_total) * 1000.0
 
+            t_save = time.perf_counter()
             self._save_cached_library_series(slug, ep_map, iptv_matches, raw_iptv_links)
+            save_ms = (time.perf_counter() - t_save) * 1000.0
+            logger.info(
+                "[%s] get_library_series slug=%s seasons_cache=%s tvmaze=%.1fms (%d eps) list_shows=%.1fms (%d cands) links=%.1fms (%d matches) save=%.1fms local_scan=%.1fms",
+                self.provider_name,
+                slug,
+                "REFRESH" if refresh else "MISS",
+                tv_ms,
+                len(tvmaze_eps),
+                list_ms,
+                len(candidates),
+                links_ms,
+                len(iptv_matches),
+                save_ms,
+                local_ms,
+            )
 
         # 3. Also include any locally downloaded episodes even if TVMaze/IPTV lacked them
         ep_re = re.compile(rf"^{re.escape(slug)}_s(\d{{2}})e(\d{{2}})$")
@@ -695,11 +963,13 @@ class XstreamService:
             links_by_show.setdefault(show_id, []).append(lnk)
             season_link_items.append(((int(s_num), int(e_num)), item, lnk))
 
+        t_auth = time.perf_counter()
         token_by_url: dict[tuple[str, str], str] = {}
         for show_id, show_links in links_by_show.items():
             tokens = self.authorize_links(show_links, item_id=show_id)
             for lnk, tok in zip(show_links, tokens):
                 token_by_url[(show_id, lnk.url)] = tok
+        auth_ms = (time.perf_counter() - t_auth) * 1000.0
 
         for key, item, lnk in season_link_items:
             show_id = str(item.get("show_id", ""))
@@ -733,11 +1003,13 @@ class XstreamService:
             )
 
         logger.info(
-            "[%s] get_library_series slug=%s season=%r cached=%s -> %d seasons, %d episodes shown",
+            "[%s] get_library_series slug=%s season=%r cached=%s authorize=%.1fms total=%.1fms -> %d seasons, %d episodes shown",
             self.provider_name,
             slug,
             selected_season,
             cached is not None,
+            auth_ms,
+            (time.perf_counter() - t_total) * 1000.0,
             len(all_seasons),
             len(episodes_out),
         )
@@ -749,19 +1021,22 @@ class XstreamService:
             "iptv_matches": iptv_matches,
         }
 
-    def _load_cached_library_vod(self, slug: str, max_age: float) -> list[dict[str, Any]] | None:
+    def _load_cached_library_vod(
+        self,
+        slug: str,
+        max_age: float,
+    ) -> tuple[list[dict[str, Any]], bool] | None:
         cache_file = self.library_vod_dir / f"{slug}.json"
         if not cache_file.is_file():
             return None
-        if max_age >= 0 and (time.time() - cache_file.stat().st_mtime) > max_age:
-            return None
+        is_expired = max_age >= 0 and (time.time() - cache_file.stat().st_mtime) > max_age
         try:
             data = json.loads(cache_file.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return None
         if not isinstance(data, dict) or not isinstance(data.get("vod_links"), list):
             return None
-        return data["vod_links"]
+        return data["vod_links"], is_expired
 
     def _save_cached_library_vod(self, slug: str, vod_links: list[dict[str, Any]]) -> None:
         self.library_vod_dir.mkdir(parents=True, exist_ok=True)
@@ -790,7 +1065,17 @@ class XstreamService:
                 "sources": [],
             }
 
-        raw_vod_links = None if refresh else self._load_cached_library_vod(slug, max_age=max_age)
+        cached_vod = None if refresh else self._load_cached_library_vod(slug, max_age=max_age)
+        if cached_vod is not None:
+            raw_vod_links, is_expired = cached_vod
+            if is_expired:
+                self._trigger_library_bg_refresh(
+                    f"vod:{slug}",
+                    lambda: self.get_library_vod(slug, refresh=True),
+                )
+        else:
+            raw_vod_links = None
+
         if raw_vod_links is None:
             raw_vod_links = []
             try:

@@ -63,12 +63,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-age",
         type=float,
-        help="Maximum cache age in seconds for auto/cache providers (default: 3600)",
+        help="Maximum cache age in seconds for auto/cache providers (default: 86400)",
+    )
+    parser.add_argument(
+        "--data-dir",
+        help="Root data directory for config.toml and cache (or set XTREAM_DATA_DIR)",
     )
     parser.add_argument(
         "--cache-dir",
-        default=str(DEFAULT_CACHE_DIR),
-        help="Directory for normalized JSON cache files (default: .cache)",
+        default=None,
+        help="Directory for normalized JSON cache files (default: <data-dir>/cache or .cache)",
     )
     parser.add_argument(
         "--downloads-dir",
@@ -345,6 +349,7 @@ def _create_service(args: argparse.Namespace) -> XstreamService:
             "all_languages": args.all_languages,
         },
         cache_dir=args.cache_dir,
+        data_dir=args.data_dir,
     )
 
 

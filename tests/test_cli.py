@@ -175,10 +175,10 @@ class TestConfigAndCli(unittest.TestCase):
                 stderr=stderr,
             )
             self.assertEqual(code, 0)
-            list_file = custom_dir / "list_series_search_Expanse.json"
+            list_file = custom_dir / "list_series.json"
             self.assertTrue(list_file.is_file())
             cached_list = json.loads(list_file.read_text(encoding="utf-8"))
-            self.assertEqual(cached_list[0]["id"], "301")
+            self.assertTrue(any(item["id"] == "301" for item in cached_list))
 
             code = main(
                 [*base_args, "--cache-dir", str(custom_dir), "metadata", "--type", "series", "--id", "301"],
@@ -231,49 +231,52 @@ class TestConfigAndCli(unittest.TestCase):
         )
 
     def test_links_format_script_series_and_vod(self) -> None:
-        base_args = [
-            "--url",
-            self.server.url,
-            "--username",
-            "testuser",
-            "--password",
-            "testpass",
-        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            base_args = [
+                "--url",
+                self.server.url,
+                "--username",
+                "testuser",
+                "--password",
+                "testpass",
+                "--cache-dir",
+                tmp,
+            ]
 
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        code = main(
-            [*base_args, "links", "--type", "series", "--id", "301", "--format", "script"],
-            stdout=stdout,
-            stderr=stderr,
-        )
-        self.assertEqual(code, 0)
-        script = stdout.getvalue()
-        self.assertTrue(script.startswith("#!/bin/sh\nset -eu\n"))
-        self.assertIn(
-            f"wget -c -O the_expanse_s01e01.mp4 {self.server.url}/series/testuser/testpass/30101.mp4",
-            script,
-        )
-        self.assertIn(
-            f"wget -c -O the_expanse_s01e02.mkv {self.server.url}/series/testuser/testpass/30102.mkv",
-            script,
-        )
-        self.assertIn(
-            f"wget -c -O the_expanse_s02e01.mp4 {self.server.url}/series/testuser/testpass/30103.mp4",
-            script,
-        )
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            code = main(
+                [*base_args, "links", "--type", "series", "--id", "301", "--format", "script"],
+                stdout=stdout,
+                stderr=stderr,
+            )
+            self.assertEqual(code, 0)
+            script = stdout.getvalue()
+            self.assertTrue(script.startswith("#!/bin/sh\nset -eu\n"))
+            self.assertIn(
+                f"wget -c -O the_expanse_s01e01.mp4 {self.server.url}/series/testuser/testpass/30101.mp4",
+                script,
+            )
+            self.assertIn(
+                f"wget -c -O the_expanse_s01e02.mkv {self.server.url}/series/testuser/testpass/30102.mkv",
+                script,
+            )
+            self.assertIn(
+                f"wget -c -O the_expanse_s02e01.mp4 {self.server.url}/series/testuser/testpass/30103.mp4",
+                script,
+            )
 
-        stdout = io.StringIO()
-        code = main(
-            [*base_args, "--user-agent", "MyAgent/1.0", "links", "--type", "vod", "--id", "201", "--format", "script"],
-            stdout=stdout,
-            stderr=stderr,
-        )
-        self.assertEqual(code, 0)
-        self.assertIn(
-            f"wget -c --user-agent=MyAgent/1.0 -O the_matrix.mkv {self.server.url}/movie/testuser/testpass/201.mkv",
-            stdout.getvalue(),
-        )
+            stdout = io.StringIO()
+            code = main(
+                [*base_args, "--user-agent", "MyAgent/1.0", "links", "--type", "vod", "--id", "201", "--format", "script"],
+                stdout=stdout,
+                stderr=stderr,
+            )
+            self.assertEqual(code, 0)
+            self.assertIn(
+                f"wget -c --user-agent=MyAgent/1.0 -O the_matrix.mkv {self.server.url}/movie/testuser/testpass/201.mkv",
+                stdout.getvalue(),
+            )
 
     def test_links_without_id_returns_grouped_results_for_multiple_matches(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -486,6 +489,39 @@ class TestConfigAndCli(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn("Error:", stderr.getvalue())
+
+    def test_data_dir_resolves_config_and_cache(self) -> None:
+        from unittest import mock
+        from xstream_util.service import XstreamService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            dl_dir = Path(tmp) / "downloads"
+            (data_dir / "config.toml").write_text(
+                f'default_provider = "xtream"\n'
+                f'url = "{self.server.url}"\n'
+                f'username = "testuser"\n'
+                f'password = "testpass"\n'
+                f'downloads_dir = "{dl_dir}"\n',
+                encoding="utf-8",
+            )
+
+            with mock.patch.dict(os.environ, {"XTREAM_DATA_DIR": str(data_dir)}, clear=False):
+                svc = XstreamService.from_config()
+                self.assertEqual(svc.config.downloads_dir, str(dl_dir))
+                self.assertEqual(svc.cache_dir, data_dir / "cache")
+
+            # Also verify --data-dir CLI flag
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            code = main(
+                ["--data-dir", str(data_dir), "categories", "--type", "vod"],
+                stdout=stdout,
+                stderr=stderr,
+            )
+            self.assertEqual(code, 0)
+            self.assertTrue((data_dir / "cache" / "categories_vod.json").is_file())
 
 
 if __name__ == "__main__":

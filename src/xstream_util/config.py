@@ -10,7 +10,7 @@ from typing import Any
 
 DEFAULT_TIMEOUT = 30
 DEFAULT_PROVIDER = "auto"
-DEFAULT_MAX_AGE = 3600.0
+DEFAULT_MAX_AGE = 86400.0
 DEFAULT_DOWNLOADS_DIR = "./downloads"
 DEFAULT_SKIP_LANGUAGES: tuple[str, ...] = ()
 
@@ -34,14 +34,49 @@ class ConnectionConfig:
     downloads_dir: str = DEFAULT_DOWNLOADS_DIR
     skip_languages: tuple[str, ...] = DEFAULT_SKIP_LANGUAGES
     title: str | None = None
+    config_path: str | None = None
+    data_dir: str | None = None
 
 
-def find_default_config_path() -> Path | None:
+def resolve_data_dir(data_dir: str | Path | None = None) -> Path | None:
+    """Resolve the persistent data directory from explicit arg or XTREAM_DATA_DIR."""
+    if data_dir is not None and str(data_dir).strip() != "":
+        return Path(str(data_dir).strip())
+    env_val = os.environ.get("XTREAM_DATA_DIR", "").strip()
+    if env_val:
+        return Path(env_val)
+    return None
+
+
+def resolve_cache_dir(
+    cache_dir: str | Path | None = None,
+    data_dir: str | Path | None = None,
+    default_cache_dir: str | Path = ".cache",
+) -> Path:
+    """Resolve cache directory: explicit arg > XTREAM_CACHE_DIR > <data_dir>/cache > default."""
+    if cache_dir is not None and str(cache_dir).strip() != "":
+        return Path(str(cache_dir).strip())
+    env_val = os.environ.get("XTREAM_CACHE_DIR", "").strip()
+    if env_val:
+        return Path(env_val)
+    resolved_data = resolve_data_dir(data_dir)
+    if resolved_data is not None:
+        return resolved_data / "cache"
+    return Path(default_cache_dir)
+
+
+def find_default_config_path(data_dir: str | Path | None = None) -> Path | None:
     """Return the first existing default config.toml path, if any."""
-    candidates = [
-        Path.cwd() / "config.toml",
-        Path.home() / ".config" / "xstream-util" / "config.toml",
-    ]
+    candidates: list[Path] = []
+    resolved_data = resolve_data_dir(data_dir)
+    if resolved_data is not None:
+        candidates.append(resolved_data / "config.toml")
+    candidates.extend(
+        [
+            Path.cwd() / "config.toml",
+            Path.home() / ".config" / "xstream-util" / "config.toml",
+        ]
+    )
     for candidate in candidates:
         if candidate.is_file():
             return candidate
@@ -163,20 +198,25 @@ def _pick_str_list(
 def load_config(
     config_path: str | Path | None = None,
     cli_overrides: dict[str, Any] | None = None,
+    data_dir: str | Path | None = None,
 ) -> ConnectionConfig:
     """Resolve configuration from CLI overrides, environment variables, and JSON file."""
     overrides = cli_overrides or {}
     file_data: dict[str, Any] = {}
+    resolved_data_dir = resolve_data_dir(data_dir)
+    loaded_config_path: Path | None = None
 
     if config_path is not None:
         resolved_path = Path(config_path)
         if not resolved_path.is_file():
             raise ConfigError(f"Config file not found: {resolved_path}")
         file_data = _read_toml_config(resolved_path)
+        loaded_config_path = resolved_path
     else:
-        default_path = find_default_config_path()
+        default_path = find_default_config_path(data_dir=data_dir)
         if default_path is not None:
             file_data = _read_toml_config(default_path)
+            loaded_config_path = default_path
 
     provider = (
         _pick_str(
@@ -268,4 +308,6 @@ def load_config(
             default=DEFAULT_SKIP_LANGUAGES,
         ),
         title=profile_name or file_data.get("title"),
+        config_path=str(loaded_config_path.resolve()) if loaded_config_path else None,
+        data_dir=str(resolved_data_dir.resolve()) if resolved_data_dir else None,
     )

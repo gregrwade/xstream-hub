@@ -76,12 +76,22 @@ def default_filename_from_url(url: str) -> str:
     return name or "download.bin"
 
 
+_EPISODE_SUFFIX_RE = re.compile(r"_s\d{2}e\d{2}$")
+
+
+def _media_folder_slug(filename: str) -> str:
+    stem = Path(filename).stem
+    if _EPISODE_SUFFIX_RE.search(stem):
+        return _EPISODE_SUFFIX_RE.sub("", stem)
+    return stem
+
+
 def resolve_download_path(
     downloads_dir: str | Path,
     relative_path: str | Path | None,
     fallback_url: str | None = None,
 ) -> Path:
-    """Resolve a flat slug filename strictly inside downloads_dir (no subpaths)."""
+    """Resolve a slug filename into downloads_dir/<show_or_movie_slug>/<slug_filename>."""
     root = Path(downloads_dir).resolve()
     if relative_path is None or str(relative_path).strip() == "":
         if not fallback_url:
@@ -103,8 +113,9 @@ def resolve_download_path(
         if url_ext and re.match(r"^\.[a-z0-9]+$", url_ext):
             name = f"{name}{url_ext}"
 
-    target = (root / name).resolve()
-    if target.parent != root:
+    folder_slug = _media_folder_slug(name)
+    target = (root / folder_slug / name).resolve()
+    if target.parent.parent != root:
         raise ValueError(
             f"Download output path escapes downloads_dir ({downloads_dir}): {name!r}"
         )

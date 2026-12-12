@@ -127,6 +127,7 @@ class TestXstreamServiceAndWeb(unittest.TestCase):
                     url=server.url,
                     username="testuser",
                     password="testpass",
+                    downloads_dir=str(Path(tmp) / "downloads"),
                 )
                 service = XstreamService(config=cfg, cache_dir=tmp)
                 app = create_app(service=service)
@@ -134,7 +135,12 @@ class TestXstreamServiceAndWeb(unittest.TestCase):
 
                 res_home = client.get("/")
                 self.assertEqual(res_home.status_code, 200)
-                self.assertIn(b"/browse/series", res_home.data)
+                self.assertIn(b"/iptv", res_home.data)
+                self.assertIn(b"/cache/clear", res_home.data)
+
+                res_iptv = client.get("/iptv")
+                self.assertEqual(res_iptv.status_code, 200)
+                self.assertIn(b"/browse/series", res_iptv.data)
 
                 with self.assertLogs("xstream_util", level="INFO") as cm:
                     res_cats = client.get("/browse/series")
@@ -158,6 +164,86 @@ class TestXstreamServiceAndWeb(unittest.TestCase):
                 self.assertIn("[auto] list_shows type=series category_id='20'", joined)
                 self.assertIn("[auto] get_metadata type=series id=301", joined)
                 self.assertIn("[auto] get_stream_links type=series id=301", joined)
+
+                # Orphan preview, unparseable orphan hiding Add to Library, and staying on '/'
+                dl_root = Path(cfg.downloads_dir)
+                dl_root.mkdir(parents=True, exist_ok=True)
+                (dl_root / "Fallout.S01E01.1080p.mkv").write_bytes(b"ep1")
+                (dl_root / "sample.mkv").write_bytes(b"junk")
+
+                res_orphans = client.get("/")
+                self.assertIn(b"fallout/fallout_s01e01.mkv", res_orphans.data)
+                self.assertIn(b"Cannot add to library", res_orphans.data)
+
+                res_add = client.post(
+                    "/orphans/bookmark",
+                    data={"rel_path": "Fallout.S01E01.1080p.mkv", "next": "/"},
+                )
+                self.assertEqual(res_add.status_code, 303)
+                self.assertTrue(res_add.headers["Location"].endswith("/"))
+                self.assertTrue((dl_root / "fallout" / "fallout_s01e01.mkv").is_file())
+
+                # Bulk Add All (importable) and Delete All Invalid
+                (dl_root / "Black.Sails.S01E01.mkv").write_bytes(b"ep1")
+                (dl_root / "notes.txt").write_bytes(b"bad")
+                res_bulk_add = client.post("/orphans/bookmark-all", data={"next": "/"})
+                self.assertEqual(res_bulk_add.status_code, 303)
+                self.assertTrue((dl_root / "black_sails" / "black_sails_s01e01.mkv").is_file())
+                self.assertTrue((dl_root / "sample.mkv").is_file())
+                self.assertTrue((dl_root / "notes.txt").is_file())
+
+                res_bulk_del = client.post("/orphans/delete-invalid", data={"next": "/"})
+                self.assertEqual(res_bulk_del.status_code, 303)
+                self.assertFalse((dl_root / "sample.mkv").exists())
+                self.assertFalse((dl_root / "notes.txt").exists())
+
+                # Preview & HTTP Range streaming
+                res_prev = client.get("/preview?path=fallout/fallout_s01e01.mkv&next=/")
+                self.assertEqual(res_prev.status_code, 200)
+                self.assertIn(b"<video", res_prev.data)
+                self.assertIn(b"/media/stream?path=fallout/fallout_s01e01.mkv", res_prev.data)
+
+                res_stream = client.get(
+                    "/media/stream?path=fallout/fallout_s01e01.mkv&transcode=0",
+                    headers={"Range": "bytes=0-1"},
+                )
+                self.assertEqual(res_stream.status_code, 206)
+                self.assertEqual(res_stream.data, b"ep")
+                res_stream.close()
+
+                # Live ffmpeg audio transcode path
+                import io
+                from unittest import mock
+
+                class FakeProc:
+                    def __init__(self) -> None:
+                        self.stdout = io.BytesIO(b"ftypmp42")
+                        self._code: int | None = 0
+
+                    def poll(self) -> int | None:
+                        return self._code
+
+                    def terminate(self) -> None:
+                        self._code = 0
+
+                    def wait(self, timeout: float | None = None) -> int:
+                        return 0
+
+                with (
+                    mock.patch("xstream_util.web.shutil.which", return_value="/usr/bin/ffmpeg"),
+                    mock.patch("xstream_util.web.subprocess.Popen", return_value=FakeProc()) as popen_mock,
+                ):
+                    res_tx = client.get("/media/stream?path=fallout/fallout_s01e01.mkv")
+                    self.assertEqual(res_tx.status_code, 200)
+                    self.assertEqual(res_tx.mimetype, "video/mp4")
+                    self.assertEqual(res_tx.data, b"ftypmp42")
+                    cmd_args = popen_mock.call_args[0][0]
+                    self.assertIn("-c:v", cmd_args)
+                    self.assertIn("copy", cmd_args)
+                    self.assertIn("aac", cmd_args)
+
+                res_bad = client.get("/media/stream?path=../etc/passwd")
+                self.assertEqual(res_bad.status_code, 400)
 
     def test_skip_languages_filters_categories_and_shows(self) -> None:
         class MultiLangProvider(StreamProvider):

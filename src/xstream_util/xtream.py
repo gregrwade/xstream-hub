@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,6 +25,8 @@ from .provider import (
     StreamProvider,
     register_provider,
 )
+
+logger = logging.getLogger("xstream_util.xtream")
 
 DEFAULT_USER_AGENT = "xstream-util/0.1.0"
 
@@ -94,17 +98,30 @@ class XtreamClient(StreamProvider):
             },
         )
 
+        t0 = time.perf_counter()
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 raw = response.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            logger.info("[xtream] HTTP %s -> HTTP %d (%.1fms)", action or "auth", exc.code, elapsed_ms)
             if exc.code in (401, 403):
                 raise AuthenticationError(f"Authentication failed (HTTP {exc.code})") from exc
             if exc.code == 404:
                 raise NotFoundError(f"Endpoint not found: {endpoint}") from exc
             raise ProviderError(f"HTTP error {exc.code} from server: {exc.reason}") from exc
         except urllib.error.URLError as exc:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            logger.info("[xtream] HTTP %s -> error after %.1fms: %s", action or "auth", elapsed_ms, exc.reason)
             raise ProviderError(f"Connection error: {exc.reason}") from exc
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        logger.info(
+            "[xtream] HTTP %s -> %d bytes in %.1fms",
+            action or "auth",
+            len(raw),
+            elapsed_ms,
+        )
 
         try:
             return json.loads(raw)
@@ -146,7 +163,9 @@ class XtreamClient(StreamProvider):
         params = {"category_id": category_id} if category_id else {}
         data = self._request_json(action, **params)
         if not isinstance(data, list):
-            return []
+            raise ProviderError(
+                f"Unexpected response for {action}: expected list, got {type(data).__name__}"
+            )
 
         items: list[ShowItem] = []
         id_key = "series_id" if content_type == ContentType.SERIES else "stream_id"

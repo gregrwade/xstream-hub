@@ -45,9 +45,14 @@ def write_cache_json(
     filename: str,
     payload: Any,
 ) -> Path:
-    """Write normalized JSON payload to cache_dir/filename."""
+    """Atomically write normalized JSON payload to cache_dir/filename."""
+    import os
+    import threading
+
     target_dir = Path(cache_dir) if cache_dir is not None else DEFAULT_CACHE_DIR
     target_dir.mkdir(parents=True, exist_ok=True)
     target_path = target_dir / filename
-    target_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    tmp_path = target_dir / f".{filename}.{os.getpid()}.{threading.get_ident()}.tmp"
+    tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    tmp_path.replace(target_path)
     return target_path

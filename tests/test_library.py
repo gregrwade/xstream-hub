@@ -163,23 +163,26 @@ class TestVirtualMediaLibrary(unittest.TestCase):
                 cache_dir=cache_dir,
             )
 
-            # 1. Shows up as orphaned
+            # 1. Shows up as orphaned with relative path
             orphans = svc.list_orphaned_media()
             self.assertEqual(len(orphans), 1)
             self.assertEqual(orphans[0]["slug"], "the_expanse_s01e01")
+            self.assertEqual(orphans[0]["rel_path"], "the_expanse_s01e01.mkv")
             self.assertEqual(orphans[0]["show_slug"], "the_expanse")
             self.assertEqual(orphans[0]["content_type"], "series")
 
-            # 2. Re-bookmark from orphan -> no longer orphaned, now in library
+            # 2. Re-bookmark from orphan -> moves into <show_slug>/ folder and adds to library
             bm = svc.bookmark_orphan("the_expanse_s01e01")
             self.assertEqual(bm["slug"], "the_expanse")
             self.assertEqual(bm["name"], "The Expanse")
+            self.assertFalse((dl_dir / "the_expanse_s01e01.mkv").exists())
+            self.assertTrue((dl_dir / "the_expanse" / "the_expanse_s01e01.mkv").is_file())
             self.assertEqual(svc.list_orphaned_media(), [])
             self.assertEqual(len(svc.list_library()), 1)
 
             # 3. Delete media removes both video file and media JSON
             self.assertTrue(svc.delete_media("the_expanse_s01e01"))
-            self.assertFalse((dl_dir / "the_expanse_s01e01.mkv").exists())
+            self.assertFalse((dl_dir / "the_expanse" / "the_expanse_s01e01.mkv").exists())
             self.assertFalse((media_dir / "the_expanse_s01e01.json").exists())
             self.assertFalse(svc.delete_media("the_expanse_s01e01"))
 
@@ -387,6 +390,192 @@ class TestVirtualMediaLibrary(unittest.TestCase):
             self.assertTrue(res4["downloaded"])
             self.assertEqual(res4["sources"], [])
             self.assertEqual(provider.list_calls, 2)
+
+    def test_clear_non_media_caches_preserves_library_and_media(self) -> None:
+        from xstream_util.config import ConnectionConfig
+        from xstream_util.service import XstreamService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            dl_dir = Path(tmp) / "downloads"
+            dl_dir.mkdir(parents=True, exist_ok=True)
+            svc = XstreamService(
+                config=ConnectionConfig(
+                    provider="auto",
+                    profile="iptv1",
+                    url="http://example.com",
+                    username="u",
+                    password="p",
+                    downloads_dir=str(dl_dir),
+                ),
+                cache_dir=cache_dir,
+            )
+
+            # Preserved files
+            (svc.library_dir / "black_sails.json").parent.mkdir(parents=True, exist_ok=True)
+            (svc.library_dir / "black_sails.json").write_text("{}", encoding="utf-8")
+            (svc.media_dir / "black_sails_s01e01.json").parent.mkdir(parents=True, exist_ok=True)
+            (svc.media_dir / "black_sails_s01e01.json").write_text("{}", encoding="utf-8")
+            (svc.downloads_state_dir / "abc.json").parent.mkdir(parents=True, exist_ok=True)
+            (svc.downloads_state_dir / "abc.json").write_text("{}", encoding="utf-8")
+
+            # Non-media cache files that should be cleared
+            (svc.tvmaze_dir / "black_sails.json").parent.mkdir(parents=True, exist_ok=True)
+            (svc.tvmaze_dir / "black_sails.json").write_text("{}", encoding="utf-8")
+            (svc.library_seasons_dir / "black_sails.json").parent.mkdir(parents=True, exist_ok=True)
+            (svc.library_seasons_dir / "black_sails.json").write_text("{}", encoding="utf-8")
+            (svc.library_vod_dir / "thunderbolts.json").parent.mkdir(parents=True, exist_ok=True)
+            (svc.library_vod_dir / "thunderbolts.json").write_text("{}", encoding="utf-8")
+            (svc.cache_dir / "list_series_search_black_sails.json").parent.mkdir(parents=True, exist_ok=True)
+            (svc.cache_dir / "list_series_search_black_sails.json").write_text("[]", encoding="utf-8")
+
+            removed = svc.clear_non_media_caches()
+            self.assertEqual(removed, 4)
+            self.assertTrue((svc.library_dir / "black_sails.json").is_file())
+            self.assertTrue((svc.media_dir / "black_sails_s01e01.json").is_file())
+            self.assertTrue((svc.downloads_state_dir / "abc.json").is_file())
+            self.assertFalse((svc.tvmaze_dir / "black_sails.json").exists())
+            self.assertFalse((svc.library_seasons_dir / "black_sails.json").exists())
+            self.assertFalse((svc.library_vod_dir / "thunderbolts.json").exists())
+            self.assertFalse((svc.cache_dir / "list_series_search_black_sails.json").exists())
+
+    def test_startup_refresh_only_refreshes_expired_caches(self) -> None:
+        import os
+        import time
+        from xstream_util.config import ConnectionConfig
+        from xstream_util.models import Category, ContentType, ShowItem, ShowMetadata, StreamLink
+        from xstream_util.service import XstreamService
+
+        class CountingStartupProvider:
+            def __init__(self) -> None:
+                self.cat_calls = 0
+                self.list_calls = 0
+
+            def get_categories(self, content_type, max_age=None):
+                self.cat_calls += 1
+                return [Category(id="1", name="Action", content_type=content_type)]
+
+            def list_shows(self, content_type, category_id=None, search=None, max_age=None):
+                self.list_calls += 1
+                return [ShowItem(id="10", name="Test Show", content_type=content_type)]
+
+            def get_metadata(self, content_type, item_id, max_age=None):
+                return ShowMetadata(id=item_id, name="Test Show", content_type=content_type)
+
+            def get_stream_links(self, content_type, item_id, season=None, episode=None, ext=None, max_age=None):
+                return [
+                    StreamLink(
+                        id="10",
+                        title="Test Show",
+                        url="http://example.com/10.mkv",
+                        content_type=content_type,
+                    )
+                ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            dl_dir = Path(tmp) / "downloads"
+            dl_dir.mkdir(parents=True, exist_ok=True)
+            provider = CountingStartupProvider()
+            svc = XstreamService(
+                config=ConnectionConfig(provider="auto", max_age=60.0, downloads_dir=str(dl_dir)),
+                cache_dir=cache_dir,
+                provider=provider,
+            )
+
+            # No cache files exist yet -> startup refresh does nothing
+            self.assertIsNone(svc.refresh_expired_caches_async())
+            self.assertEqual(provider.cat_calls, 0)
+
+            # Fresh cache file -> startup refresh does nothing
+            cat_file = cache_dir / "categories_series.json"
+            cat_file.parent.mkdir(parents=True, exist_ok=True)
+            cat_file.write_text('[{"id": "1", "name": "Action", "content_type": "series"}]', encoding="utf-8")
+            self.assertIsNone(svc.refresh_expired_caches_async())
+            self.assertEqual(provider.cat_calls, 0)
+
+            # Backdate only categories_series.json past max_age -> refreshed async
+            old = time.time() - 120.0
+            os.utime(cat_file, (old, old))
+            thread = svc.refresh_expired_caches_async()
+            self.assertIsNotNone(thread)
+            thread.join(timeout=5.0)
+            self.assertEqual(provider.cat_calls, 1)
+            self.assertEqual(provider.list_calls, 0)
+
+    def test_guess_media_info_and_import_relocates_and_conforms_filename(self) -> None:
+        from xstream_util.library import guess_media_info
+
+        # Series with scene release tags
+        g1 = guess_media_info("Incoming/The.Expanse.S01E01.Dulcinea.1080p.WEB-DL.x264.mkv")
+        self.assertTrue(g1["can_import"])
+        self.assertEqual(g1["guessed_type"], "series")
+        self.assertEqual(g1["guessed_title"], "The Expanse")
+        self.assertEqual(g1["guessed_season"], 1)
+        self.assertEqual(g1["guessed_episode"], 1)
+        self.assertEqual(g1["proposed_rel_path"], "the_expanse/the_expanse_s01e01.mkv")
+
+        # Series using Season folder + 1x02 format
+        g2 = guess_media_info("Black Sails (2014)/Season 01/1x02.mp4")
+        self.assertTrue(g2["can_import"])
+        self.assertEqual(g2["guessed_type"], "series")
+        self.assertEqual(g2["guessed_title"], "Black Sails")
+        self.assertEqual(g2["guessed_season"], 1)
+        self.assertEqual(g2["guessed_episode"], 2)
+        self.assertEqual(g2["proposed_rel_path"], "black_sails/black_sails_s01e02.mp4")
+
+        # Movie with language tag + year + quality tokens
+        g3 = guess_media_info("[FR] Thunderbolts.2025.1080p.WEBRip.mkv")
+        self.assertTrue(g3["can_import"])
+        self.assertEqual(g3["guessed_type"], "vod")
+        self.assertEqual(g3["guessed_title"], "Thunderbolts")
+        self.assertEqual(g3["guessed_language"], "FR")
+        self.assertEqual(g3["proposed_rel_path"], "thunderbolts/thunderbolts.mkv")
+
+        # Unparseable / junk files
+        for bad in ("sample.mkv", "12345.mp4", "notes.txt"):
+            gb = guess_media_info(bad)
+            self.assertFalse(gb["can_import"])
+
+        # End-to-end import moves & renames file to canonical path
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            dl_dir = Path(tmp) / "downloads"
+            src_dir = dl_dir / "Incoming"
+            src_dir.mkdir(parents=True, exist_ok=True)
+            messy_file = src_dir / "The.Expanse.S01E01.Dulcinea.1080p.WEB-DL.x264.mkv"
+            messy_file.write_bytes(b"video-data")
+            (dl_dir / "sample.mkv").write_bytes(b"junk")
+
+            svc = XstreamService(
+                config=ConnectionConfig(provider="cache", downloads_dir=str(dl_dir)),
+                cache_dir=cache_dir,
+            )
+            orphans = svc.list_orphaned_media()
+            self.assertEqual(len(orphans), 2)
+
+            entry = svc.bookmark_orphan("Incoming/The.Expanse.S01E01.Dulcinea.1080p.WEB-DL.x264.mkv")
+            self.assertEqual(entry["slug"], "the_expanse")
+            self.assertEqual(entry["name"], "The Expanse")
+            self.assertFalse(messy_file.exists())
+            self.assertTrue((dl_dir / "the_expanse" / "the_expanse_s01e01.mkv").is_file())
+
+            with self.assertRaises(ValueError):
+                svc.bookmark_orphan("sample.mkv")
+
+            # Un-conformed file for an already-bookmarked show still appears as orphaned until imported
+            season_dir = dl_dir / "the_expanse" / "Season 1 (1080p)"
+            season_dir.mkdir(parents=True, exist_ok=True)
+            unconformed = season_dir / "The Expanse (2015) - S01E02 - The Big Empty (1080p).mkv"
+            unconformed.write_bytes(b"ep2")
+            orphans2 = svc.list_orphaned_media()
+            self.assertTrue(
+                any(o["rel_path"].endswith("S01E02 - The Big Empty (1080p).mkv") for o in orphans2)
+            )
+            svc.bookmark_all_importable_orphans()
+            self.assertFalse(unconformed.exists())
+            self.assertFalse(season_dir.exists())
+            self.assertTrue((dl_dir / "the_expanse" / "the_expanse_s01e02.mkv").is_file())
 
 
 if __name__ == "__main__":

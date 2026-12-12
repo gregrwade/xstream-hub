@@ -117,9 +117,12 @@ class LocalCacheProvider(StreamProvider):
         max_age: float | None = None,
     ) -> list[ShowItem]:
         full_file = cache_filename_list(content_type)
+        data: Any = None
         if (self.cache_dir / full_file).is_file():
-            data = self._read_json(full_file, max_age=max_age)
-        else:
+            candidate = self._read_json(full_file, max_age=max_age)
+            if isinstance(candidate, list) and (candidate or (category_id is None and search is None)):
+                data = candidate
+        if data is None:
             fallback_file = cache_filename_list(
                 content_type,
                 category_id=category_id,

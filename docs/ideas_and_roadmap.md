@@ -1,8 +1,11 @@
 - separate config folder from downloads folder locations
+    - we need a dedicated location for the config file location
 - ensure media files are saved into subfolders for each show
     - movies get their own folder for consistency as well    
 - create a docker sript that runs the flask server
 - deploy the app on my NAS
+- add ability to rebuild media indexes and metadata from found files
+    - also re-organize folder structure as needed
 
 IDEAS
 - can we skip using xStream to start our media library? 
