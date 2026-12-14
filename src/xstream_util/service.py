@@ -1275,6 +1275,20 @@ class XstreamService:
         max_age: float = 86400.0,
     ) -> dict[str, Any]:
         bookmark = self.get_library_bookmark(slug)
+        if not bookmark.get("rating"):
+            cat_matches = self.catalog_db.get_catalog_item_by_id_or_slug(
+                slug, content_type=ContentType.VOD, provider=self.provider_name
+            )
+            for m in cat_matches:
+                if m.get("rating"):
+                    self.catalog_db.upsert_library_item(
+                        content_type=ContentType.VOD,
+                        slug=slug,
+                        name=str(bookmark.get("name") or slug),
+                        rating=str(m["rating"]),
+                    )
+                    bookmark["rating"] = str(m["rating"])
+                    break
         query = slug.replace("_", " ")
         local = find_local_media(self.media_dir, Path(self.config.downloads_dir)).get(slug)
         service_label = self.config.title or self.config.profile or self.provider_name
@@ -1686,18 +1700,3 @@ def build_download_filename(link: StreamLink) -> str:
     slug = build_link_slug(link)
     ext = (link.container_extension or "mp4").lstrip(".")
     return f"{slug}.{ext}"
-
-
-def render_wget_script(
-    links: list[StreamLink],
-    user_agent: str | None = None,
-) -> str:
-    """Render a POSIX sh script using wget to download all given StreamLinks."""
-    lines = ["#!/bin/sh", "set -eu", ""]
-    ua_flag = f"--user-agent={shlex.quote(user_agent)} " if user_agent else ""
-    for link in links:
-        filename = build_download_filename(link)
-        lines.append(
-            f"wget -c {ua_flag}-O {shlex.quote(filename)} {shlex.quote(link.url)}"
-        )
-    return "\n".join(lines) + "\n"

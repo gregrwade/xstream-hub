@@ -22,7 +22,6 @@ from .service import (
     build_link_slug,
     canonical_slug,
     configure_logging,
-    render_wget_script,
 )
 
 __all__ = ["build_download_filename", "build_parser", "main"]
@@ -142,9 +141,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_link_target_args(links_parser)
     links_parser.add_argument(
         "--format",
-        choices=["urls", "script"],
+        choices=["urls"],
         default="urls",
-        help="Output format: 'urls' for link list, 'script' for wget download script (default: urls)",
+        help="Output format: 'urls' for link list (default: urls)",
     )
     links_parser.add_argument(
         "--limit",
@@ -548,7 +547,6 @@ def main(
                 )
         elif args.command == "links":
             raw_id = _resolve_id_or_stdin(args.id, inp, "item ID") if args.id else None
-            as_script = getattr(args, "format", "urls") == "script"
 
             if not raw_id:
                 items = service.list_shows(content_type, search=args.search)
@@ -600,10 +598,6 @@ def main(
 
                     if args.json:
                         _print_json(grouped, out)
-                    elif as_script:
-                        out.write(
-                            render_wget_script(all_links, user_agent=service.config.user_agent)
-                        )
                     else:
                         print(f"=== Service: {service_label} ===", file=out)
                         for item, entry in zip(items, grouped):
@@ -626,8 +620,6 @@ def main(
             tokens = service.authorize_links(links, item_id=raw_id)
             if args.json:
                 _print_json(_serialize_links(links, tokens), out)
-            elif as_script:
-                out.write(render_wget_script(links, user_agent=service.config.user_agent))
             else:
                 _format_links(links, tokens, out)
         return 0

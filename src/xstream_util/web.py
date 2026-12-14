@@ -20,7 +20,6 @@ from .service import (
     build_download_filename,
     canonical_slug,
     configure_logging,
-    render_wget_script,
 )
 
 _BASE_TEMPLATE = """<!doctype html>
@@ -58,6 +57,7 @@ _BASE_TEMPLATE = """<!doctype html>
       <a href="/" style="color:#2563eb;text-decoration:none;margin-right:1rem;">Media Library</a>
       <a href="/iptv" style="color:#2563eb;text-decoration:none;margin-right:1rem;">Browse IPTV</a>
       <a href="/downloads" style="color:#2563eb;text-decoration:none;margin-right:1rem;">Downloads</a>
+      <a href="/api-test" style="color:#2563eb;text-decoration:none;margin-right:1rem;">API Test</a>
       <form method="post" action="/cache/clear" style="display:inline;margin:0 0.75rem 0 0;">
         <button type="submit" style="background:#6b7280;padding:0.2rem 0.5rem;font-size:0.8rem;" title="Clear TVMaze, season/VOD, and IPTV metadata caches (keeps library and media files)">Clear Cache</button>
       </form>
@@ -580,6 +580,8 @@ def create_app(service: XstreamService | None = None) -> Any:
             <div class="card">
               <div><strong>Slug:</strong> <code>{{ bookmark.slug }}</code> &middot; <strong>Type:</strong> vod
               {% if data.downloaded %} &middot; <span class="badge">Downloaded</span>{% endif %}</div>
+              {% set vod_rating = data.bookmark.rating or bookmark.rating %}
+              {% if vod_rating %}<div><strong>Rating:</strong> &#9733; {{ '%.1f' % (vod_rating | float) }} / 10</div>{% endif %}
               {% if bookmark.genre %}<div><strong>Genre:</strong> {{ bookmark.genre }}</div>{% endif %}
               {% if bookmark.release_date %}<div><strong>Released:</strong> {{ bookmark.release_date }}</div>{% endif %}
               {% if bookmark.plot %}<p>{{ bookmark.plot }}</p>{% endif %}
@@ -812,7 +814,6 @@ def create_app(service: XstreamService | None = None) -> Any:
               </form>
               {% endif %}
             {% endif %}
-            <a class="btn" href="/item/{{ ct.value }}/{{ meta.id }}/download.sh">Download wget script</a>
           </p>
         </div>
         <h2>Stream / Download Links ({{ links | length }})</h2>
@@ -848,13 +849,6 @@ def create_app(service: XstreamService | None = None) -> Any:
             bookmarked=bookmarked,
             link_rows=link_rows,
         )
-
-    @app.get("/item/<content_type>/<item_id>/download.sh")
-    def item_download_script(content_type: str, item_id: str) -> Response:
-        ct = ContentType(content_type)
-        links = svc.get_stream_links(ct, item_id)
-        script = render_wget_script(links, user_agent=svc.config.user_agent)
-        return Response(script, mimetype="text/x-shellscript")
 
     @app.get("/downloads")
     def downloads_page() -> str:
@@ -1118,5 +1112,183 @@ def create_app(service: XstreamService | None = None) -> Any:
     @app.get("/api/movies/<id_or_slug>")
     def api_movie_details(id_or_slug: str) -> Any:
         return jsonify(svc.get_movie_details(id_or_slug))
+
+    @app.get("/api-test")
+    def api_test_page() -> str:
+        body = """
+        <h1>REST API Test</h1>
+        <p class="meta">Run live requests against the JSON API and inspect the exact URL, status, timing, and payload.</p>
+
+        <div class="card">
+          <strong>Quick Presets:</strong>
+          <div style="display:flex;flex-wrap:wrap;gap:0.4rem;margin-top:0.4rem;">
+            <button type="button" onclick="callApi('/api/facets?type=series')">Available Facets (series)</button>
+            <button type="button" onclick="callApi('/api/facets/genres?type=series&limit=15')">Top Genres</button>
+            <button type="button" onclick="callApi('/api/search?type=series&genre=Sci-Fi&limit=10')">Search Sci-Fi</button>
+            <button type="button" onclick="callApi('/api/search?in_library=true&limit=25')">Library Items</button>
+            <button type="button" onclick="callApi('/api/library/episodes/search?q=Dulcinea')">Episode: Dulcinea</button>
+            <button type="button" onclick="callApi('/api/shows/the_expanse')">Show: the_expanse</button>
+            <button type="button" onclick="callApi('/api/v1/downloads')">Downloads</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;">1. Search (<code>/api/search</code>)</h3>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0.5rem;">
+            <input id="s_q" type="text" placeholder="q (2+ chars)">
+            <select id="s_type" style="padding:0.4rem;">
+              <option value="all">type: all</option>
+              <option value="series" selected>type: series</option>
+              <option value="movie">type: movie</option>
+            </select>
+            <input id="s_cat" type="text" placeholder="category">
+            <input id="s_genre" type="text" placeholder="genre (e.g. Drama)">
+            <input id="s_cast" type="text" placeholder="cast">
+            <input id="s_dir" type="text" placeholder="director">
+            <input id="s_plot" type="text" placeholder="plot">
+            <input id="s_year" type="text" placeholder="year (e.g. 2015)">
+            <input id="s_limit" type="text" value="20" placeholder="limit">
+          </div>
+          <div style="margin-top:0.5rem;display:flex;gap:1rem;align-items:center;">
+            <label><input id="s_lib" type="checkbox"> in_library only</label>
+            <button type="button" onclick="runSearch()">Run Search</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;">2. Facets (<code>/api/facets</code> &amp; <code>/api/facets/&lt;field&gt;</code>)</h3>
+          <div style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;">
+            <select id="f_field" style="padding:0.4rem;">
+              <option value="categories">categories</option>
+              <option value="genres" selected>genres</option>
+              <option value="directors">directors</option>
+              <option value="cast">cast</option>
+              <option value="years">years</option>
+            </select>
+            <select id="f_type" style="padding:0.4rem;">
+              <option value="all">type: all</option>
+              <option value="series" selected>type: series</option>
+              <option value="movie">type: movie</option>
+            </select>
+            <input id="f_q" type="text" placeholder="filter q" style="max-width:160px;">
+            <select id="f_sort" style="padding:0.4rem;">
+              <option value="count">sort: count</option>
+              <option value="name">sort: name</option>
+            </select>
+            <label><input id="f_lib" type="checkbox"> in_library</label>
+            <button type="button" onclick="runFacets()">List Facets</button>
+            <button type="button" style="background:#6b7280;" onclick="runAvailableFacets()">Available Fields</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;">3. Library Episode Search &amp; Show/Movie Details</h3>
+          <div style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;margin-bottom:0.6rem;">
+            <input id="ep_q" type="text" placeholder="episode title/plot (e.g. Dulcinea)" style="max-width:260px;">
+            <button type="button" onclick="runEpSearch()">Search Library Episodes</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;">
+            <input id="item_key" type="text" value="the_expanse" placeholder="id or slug" style="max-width:220px;">
+            <input id="item_season" type="text" placeholder="season (optional)" style="max-width:130px;">
+            <button type="button" onclick="runItem('/api/shows/')">Show Details</button>
+            <button type="button" onclick="runShowEpisodes()">Show Episodes</button>
+            <button type="button" style="background:#6b7280;" onclick="runItem('/api/movies/')">Movie Details</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+            <div>
+              <strong>Request:</strong> <a id="req_url" href="#" target="_blank" style="word-break:break-all;">(none)</a>
+            </div>
+            <span id="req_meta" class="meta"></span>
+          </div>
+          <pre id="api_out" style="background:#111827;color:#e5e7eb;padding:0.85rem;border-radius:6px;overflow:auto;max-height:480px;margin-top:0.6rem;font-size:0.82rem;">Click any button above to run an API call.</pre>
+        </div>
+
+        <script>
+        async function callApi(url) {
+          const urlEl = document.getElementById('req_url');
+          const metaEl = document.getElementById('req_meta');
+          const outEl = document.getElementById('api_out');
+          urlEl.textContent = url;
+          urlEl.href = url;
+          metaEl.textContent = 'Loading...';
+          const t0 = performance.now();
+          try {
+            const res = await fetch(url);
+            const ms = (performance.now() - t0).toFixed(1);
+            const text = await res.text();
+            let formatted = text;
+            try { formatted = JSON.stringify(JSON.parse(text), null, 2); } catch (e) {}
+            metaEl.textContent = `HTTP ${res.status} (${ms} ms)`;
+            outEl.textContent = formatted;
+          } catch (err) {
+            metaEl.textContent = 'Network error';
+            outEl.textContent = String(err);
+          }
+        }
+        function buildParams(pairs) {
+          const p = new URLSearchParams();
+          for (const [k, v] of pairs) {
+            if (v !== null && v !== undefined && String(v).trim() !== '') p.set(k, String(v).trim());
+          }
+          const qs = p.toString();
+          return qs ? '?' + qs : '';
+        }
+        function runSearch() {
+          const qs = buildParams([
+            ['q', document.getElementById('s_q').value],
+            ['type', document.getElementById('s_type').value],
+            ['category', document.getElementById('s_cat').value],
+            ['genre', document.getElementById('s_genre').value],
+            ['cast', document.getElementById('s_cast').value],
+            ['director', document.getElementById('s_dir').value],
+            ['plot', document.getElementById('s_plot').value],
+            ['year', document.getElementById('s_year').value],
+            ['limit', document.getElementById('s_limit').value],
+            ['in_library', document.getElementById('s_lib').checked ? 'true' : ''],
+          ]);
+          callApi('/api/search' + qs);
+        }
+        function runFacets() {
+          const field = encodeURIComponent(document.getElementById('f_field').value);
+          const qs = buildParams([
+            ['type', document.getElementById('f_type').value],
+            ['q', document.getElementById('f_q').value],
+            ['sort', document.getElementById('f_sort').value],
+            ['in_library', document.getElementById('f_lib').checked ? 'true' : ''],
+          ]);
+          callApi('/api/facets/' + field + qs);
+        }
+        function runAvailableFacets() {
+          const qs = buildParams([
+            ['type', document.getElementById('f_type').value],
+            ['in_library', document.getElementById('f_lib').checked ? 'true' : ''],
+          ]);
+          callApi('/api/facets' + qs);
+        }
+        function runEpSearch() {
+          const qs = buildParams([['q', document.getElementById('ep_q').value]]);
+          callApi('/api/library/episodes/search' + qs);
+        }
+        function runItem(prefix) {
+          const key = encodeURIComponent(document.getElementById('item_key').value.trim());
+          if (key) callApi(prefix + key);
+        }
+        function runShowEpisodes() {
+          const key = encodeURIComponent(document.getElementById('item_key').value.trim());
+          const qs = buildParams([['season', document.getElementById('item_season').value]]);
+          if (key) callApi('/api/shows/' + key + '/episodes' + qs);
+        }
+        </script>
+        """
+        return _render_page(
+            render_template_string,
+            title="REST API Test",
+            provider_name=svc.provider_name,
+            breadcrumbs=[("Home", "/"), ("API Test", None)],
+            body_template=body,
+        )
 
     return app

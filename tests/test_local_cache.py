@@ -110,13 +110,13 @@ class TestLocalCacheProvider(unittest.TestCase):
             stdout = io.StringIO()
             self.assertEqual(
                 main(
-                    [*offline_args, "links", "--type", "series", "--id", "301", "--season", "1", "--format", "script"],
+                    [*offline_args, "links", "--type", "series", "--id", "301", "--season", "1"],
                     stdout=stdout,
                     stderr=stderr,
                 ),
                 0,
             )
-            self.assertIn("wget -c -O the_expanse_s01e01.mp4", stdout.getvalue())
+            self.assertIn("the_expanse_s01e01.mp4", stdout.getvalue())
 
     def test_missing_cache_files_raise_not_found(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -305,6 +305,29 @@ class TestCatalogDB(unittest.TestCase):
             self.assertIn(b"8.4 / 10", res.data)
             self.assertIn(b"8.1/10", res.data)
 
+            # Movie (VOD) rating from catalog/bookmark is also rendered on /library/<slug>
+            svc.catalog_db.replace_catalog(
+                "cache",
+                ContentType.VOD,
+                [
+                    ShowItem(
+                        id="201",
+                        name="Water For Elephants (2011)",
+                        content_type=ContentType.VOD,
+                        slug="water_for_elephants",
+                        rating="6.928",
+                    )
+                ],
+            )
+            svc.catalog_db.upsert_library_item(
+                content_type=ContentType.VOD,
+                slug="water_for_elephants",
+                name="Water For Elephants",
+            )
+            res_vod = client.get("/library/water_for_elephants")
+            self.assertEqual(res_vod.status_code, 200)
+            self.assertIn(b"6.9 / 10", res_vod.data)
+
 
 if __name__ == "__main__":
     unittest.main()

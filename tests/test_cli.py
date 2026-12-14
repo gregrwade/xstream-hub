@@ -237,7 +237,7 @@ class TestConfigAndCli(unittest.TestCase):
             "thirst_trap_the_fame_the_fantasy_the_fallout.mkv",
         )
 
-    def test_links_format_script_series_and_vod(self) -> None:
+    def test_links_urls_series_and_vod(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base_args = [
                 "--url",
@@ -253,37 +253,24 @@ class TestConfigAndCli(unittest.TestCase):
             stdout = io.StringIO()
             stderr = io.StringIO()
             code = main(
-                [*base_args, "links", "--type", "series", "--id", "301", "--format", "script"],
+                [*base_args, "links", "--type", "series", "--id", "301"],
                 stdout=stdout,
                 stderr=stderr,
             )
             self.assertEqual(code, 0)
-            script = stdout.getvalue()
-            self.assertTrue(script.startswith("#!/bin/sh\nset -eu\n"))
-            self.assertIn(
-                f"wget -c -O the_expanse_s01e01.mp4 {self.server.url}/series/testuser/testpass/30101.mp4",
-                script,
-            )
-            self.assertIn(
-                f"wget -c -O the_expanse_s01e02.mkv {self.server.url}/series/testuser/testpass/30102.mkv",
-                script,
-            )
-            self.assertIn(
-                f"wget -c -O the_expanse_s02e01.mp4 {self.server.url}/series/testuser/testpass/30103.mp4",
-                script,
-            )
+            out_txt = stdout.getvalue()
+            self.assertIn("the_expanse_s01e01.mp4", out_txt)
+            self.assertIn("the_expanse_s01e02.mkv", out_txt)
+            self.assertIn("the_expanse_s02e01.mp4", out_txt)
 
             stdout = io.StringIO()
             code = main(
-                [*base_args, "--user-agent", "MyAgent/1.0", "links", "--type", "vod", "--id", "201", "--format", "script"],
+                [*base_args, "links", "--type", "vod", "--id", "201"],
                 stdout=stdout,
                 stderr=stderr,
             )
             self.assertEqual(code, 0)
-            self.assertIn(
-                f"wget -c --user-agent=MyAgent/1.0 -O the_matrix.mkv {self.server.url}/movie/testuser/testpass/201.mkv",
-                stdout.getvalue(),
-            )
+            self.assertIn("the_matrix.mkv", stdout.getvalue())
 
     def test_links_without_id_returns_grouped_results_for_multiple_matches(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

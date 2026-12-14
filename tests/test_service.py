@@ -154,10 +154,7 @@ class TestXstreamServiceAndWeb(unittest.TestCase):
                     res_item = client.get("/item/series/301")
                     self.assertEqual(res_item.status_code, 200)
                     self.assertIn(b"S01E01", res_item.data)
-
-                    res_sh = client.get("/item/series/301/download.sh")
-                    self.assertEqual(res_sh.status_code, 200)
-                    self.assertIn(b"wget -c -O the_expanse_s01e01.mp4", res_sh.data)
+                    self.assertNotIn(b"download.sh", res_item.data)
 
                 joined = "\n".join(cm.output)
                 self.assertIn("[auto] get_categories type=series", joined)
@@ -389,6 +386,11 @@ class TestXstreamServiceAndWeb(unittest.TestCase):
                 self.assertEqual(res_lib_eps.status_code, 200)
                 self.assertEqual(res_lib_eps.get_json()["episode_count"], 1)
                 self.assertEqual(res_lib_eps.get_json()["episodes"][0]["title"], "XXXVIII.")
+
+                res_api_test = client.get("/api-test")
+                self.assertEqual(res_api_test.status_code, 200)
+                self.assertIn(b"REST API Test", res_api_test.data)
+                self.assertIn(b"/api/search", res_api_test.data)
 
 
 if __name__ == "__main__":
