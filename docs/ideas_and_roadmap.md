@@ -10,10 +10,12 @@
   - Single-page frontend consuming `/api/*` exclusively (search, facet filters, library management, episode browser, download queue).
   - Mobile-friendly responsive layout.
   - Show all REST functionality.
+  - Proper download manager with realtime updates.
 - **Add notifications via WhatsApp and/or Gmail**
   - Send alerts when queued downloads complete/fail or when subscribed shows get new episodes.
 - **Add login/logout & access control**
-  - Decide whether user accounts are needed (e.g., per-user Media Library bookmarks sharing `catalog.db` & `/downloads`) or if a single-admin login + API keys for MCP/agent access is enough.
+  - Decide whether user accounts are needed (e.g., per-user Media Library bookmarks sharing `catalog.db` & `/downloads`) or if a single-admin login + API keys for MCP/agent access is enough. Consider
+  a list of pre-approved email addresses, and google/gmail based login.
 - **Add cache versioning**
   - Add `schema_version` / `cache_version` on cached rows so a startup background process can scan for out-of-date cache rows with missing fields (e.g., newly added ratings) and automatically upgrade/refresh them in the background.
 
