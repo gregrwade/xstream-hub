@@ -23,13 +23,13 @@ def cache_filename_categories(content_type: ContentType) -> str:
 
 def cache_filename_list(
     content_type: ContentType,
-    category_id: str | None = None,
+    category: str | None = None,
     search: str | None = None,
 ) -> str:
     """Return cache filename for show/channel listings."""
     parts = ["list", content_type.value]
-    if category_id:
-        parts.extend(["cat", _safe_slug(category_id)])
+    if category:
+        parts.extend(["cat", _safe_slug(category)])
     if search:
         parts.extend(["search", _safe_slug(search)])
     return "_".join(parts) + ".json"

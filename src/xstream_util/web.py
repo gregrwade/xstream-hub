@@ -53,7 +53,7 @@ _BASE_TEMPLATE = """<!doctype html>
 </head>
 <body>
   <header>
-    <strong><a href="/" style="color:inherit;text-decoration:none;">xstream-util</a></strong>
+    <strong><a href="/" style="color:inherit;text-decoration:none;">xstream-util</a>{% if app_version %} <span class="meta" style="font-weight:normal;">v{{ app_version }}</span>{% endif %}</strong>
     <span class="meta">
       <a href="/" style="color:#2563eb;text-decoration:none;margin-right:1rem;">Media Library</a>
       <a href="/iptv" style="color:#2563eb;text-decoration:none;margin-right:1rem;">Browse IPTV</a>
@@ -77,6 +77,27 @@ _BASE_TEMPLATE = """<!doctype html>
 """
 
 
+def _get_app_version() -> str:
+    env_ver = os.environ.get("XSTREAM_VERSION", "").strip()
+    if env_ver:
+        return env_ver
+    for candidate in (
+        Path(__file__).resolve().parents[2] / "VERSION",
+        Path("/app/VERSION"),
+        Path.cwd() / "VERSION",
+    ):
+        if candidate.is_file():
+            txt = candidate.read_text(encoding="utf-8").strip()
+            if txt:
+                return txt
+    try:
+        from importlib.metadata import version
+
+        return version("xstream-util")
+    except Exception:
+        return ""
+
+
 def _render_page(
     render_template_string: Any,
     title: str,
@@ -90,6 +111,7 @@ def _render_page(
         _BASE_TEMPLATE,
         title=title,
         provider_name=provider_name,
+        app_version=_get_app_version(),
         breadcrumbs=breadcrumbs,
         body=body,
     )
@@ -109,14 +131,18 @@ def create_app(service: XstreamService | None = None) -> Any:
     web_logger = logging.getLogger("xstream_util.web")
     os.environ.setdefault("XSTREAM_WORKER_STDERR", "1")
     svc = service or XstreamService.from_config()
+    log_root = Path(svc.config.data_dir) if svc.config.data_dir else svc.base_cache_dir
+    log_file = log_root / "xstream.log"
+    configure_logging(log_file=log_file)
     web_logger.info(
-        "Startup config: file=%s provider=%s profile=%s data_dir=%s cache_dir=%s downloads_dir=%s",
+        "Startup config: file=%s provider=%s profile=%s data_dir=%s cache_dir=%s downloads_dir=%s log_file=%s",
         svc.config.config_path or "(none)",
         svc.provider_name,
         svc.config.profile or "(default)",
         svc.config.data_dir or str(svc.base_cache_dir.resolve()),
         str(svc.cache_dir.resolve()),
         str(Path(svc.config.downloads_dir).resolve()),
+        str(log_file.resolve()),
     )
     svc.refresh_expired_caches_async()
     app = Flask(__name__)
@@ -545,7 +571,7 @@ def create_app(service: XstreamService | None = None) -> Any:
 
     @app.get("/library/<slug>")
     def library_detail(slug: str) -> str:
-        bookmark = get_bookmark(svc.library_dir, slug)
+        bookmark = svc.get_library_bookmark(slug)
         if bookmark.get("content_type") == ContentType.VOD.value:
             refresh = request.args.get("refresh") == "1"
             data = svc.get_library_vod(slug, refresh=refresh)
@@ -614,6 +640,7 @@ def create_app(service: XstreamService | None = None) -> Any:
         <h1>{{ bookmark.name }}</h1>
         <div class="card">
           <div><strong>Slug:</strong> <code>{{ bookmark.slug }}</code> &middot; <strong>Type:</strong> series</div>
+          {% if data.average_rating or bookmark.rating %}<div><strong>Rating:</strong> &#9733; {{ data.average_rating or bookmark.rating }} / 10</div>{% endif %}
           {% if bookmark.genre %}<div><strong>Genre:</strong> {{ bookmark.genre }}</div>{% endif %}
           {% if bookmark.release_date %}<div><strong>Released:</strong> {{ bookmark.release_date }}</div>{% endif %}
           {% if bookmark.plot %}<p>{{ bookmark.plot }}</p>{% endif %}
@@ -640,6 +667,7 @@ def create_app(service: XstreamService | None = None) -> Any:
           <li class="{% if ep.downloaded %}downloaded{% endif %}" style="flex-direction:column;align-items:flex-start;gap:0.4rem;">
             <div>
               <strong>S{{ '%02d' % ep.season_num }}E{{ '%02d' % ep.episode_num }}</strong> {{ ep.title }}
+              {% if ep.rating %}<span class="meta">&middot; &#9733; {{ ep.rating }}/10</span>{% endif %}
               {% if ep.downloaded %}<span class="badge">Downloaded: {{ ep.local.filename }}</span>{% endif %}
             </div>
             <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;">
@@ -693,8 +721,7 @@ def create_app(service: XstreamService | None = None) -> Any:
         <ul class="tree">
           {% for cat in categories %}
           <li>
-            <a href="/browse/{{ ct.value }}/{{ cat.id }}">{{ cat.name }}</a>
-            <span class="meta">ID: {{ cat.id }}</span>
+            <a href="/browse/{{ ct.value }}/{{ cat.name | urlencode }}">{{ cat.name }}</a>
           </li>
           {% endfor %}
         </ul>
@@ -710,22 +737,18 @@ def create_app(service: XstreamService | None = None) -> Any:
             search=search,
         )
 
-    @app.get("/browse/<content_type>/<category_id>")
-    def browse_items(content_type: str, category_id: str) -> str:
+    @app.get("/browse/<content_type>/<path:category>")
+    def browse_items(content_type: str, category: str) -> str:
         ct = ContentType(content_type)
         search = request.args.get("search", "").strip() or None
-        items = svc.list_shows(ct, category_id=category_id, search=search)
-        try:
-            category_names = {c.id: c.name for c in svc.get_categories(ct)}
-        except ProviderError:
-            category_names = {}
-        category_label = category_names.get(category_id, category_id)
+        items = svc.list_shows(ct, category=category, search=search)
+        category_label = category
         body = """
         <h1>{{ ct.value | upper }} Shows ({{ category_label }})</h1>
-        <form class="search" method="get" action="/browse/{{ ct.value }}/{{ category_id }}">
+        <form class="search" method="get" action="/browse/{{ ct.value }}/{{ category_label | urlencode }}">
           <input type="text" name="search" value="{{ search or '' }}" placeholder="Search titles...">
           <button type="submit">Search</button>
-          {% if search %}<a class="btn" href="/browse/{{ ct.value }}/{{ category_id }}">Clear</a>{% endif %}
+          {% if search %}<a class="btn" href="/browse/{{ ct.value }}/{{ category_label | urlencode }}">Clear</a>{% endif %}
         </form>
         <p class="meta">{{ items | length }} item(s)</p>
         <ul class="tree">
@@ -733,9 +756,8 @@ def create_app(service: XstreamService | None = None) -> Any:
           <li>
             <a href="/item/{{ ct.value }}/{{ item.id }}">{{ item.name }}</a>
             <span class="meta">
-              ID: {{ item.id }}
-              {% if item.container_extension %} [{{ item.container_extension }}]{% endif %}
-              {% if item.category_id %} &middot; {{ category_names.get(item.category_id, 'cat:' + item.category_id) }}{% endif %}
+              {% if item.container_extension %}[{{ item.container_extension }}]{% endif %}
+              {% if item.category %} &middot; {{ item.category }}{% endif %}
             </span>
           </li>
           {% endfor %}
@@ -752,9 +774,7 @@ def create_app(service: XstreamService | None = None) -> Any:
             ],
             body_template=body,
             ct=ct,
-            category_id=category_id,
             category_label=category_label,
-            category_names=category_names,
             items=items,
             search=search,
         )
@@ -998,5 +1018,105 @@ def create_app(service: XstreamService | None = None) -> Any:
     @app.delete("/api/v1/downloads/<token>")
     def api_cancel_download(token: str) -> Any:
         return jsonify(svc.cancel_download(token))
+
+    def _parse_api_content_type(raw: str | None) -> ContentType | None:
+        val = (raw or "").strip().lower()
+        if not val or val == "all":
+            return None
+        if val in ("movie", "movies", "vod"):
+            return ContentType.VOD
+        if val in ("show", "shows", "series"):
+            return ContentType.SERIES
+        return ContentType(val)
+
+    def _parse_bool(raw: str | None) -> bool:
+        return (raw or "").strip().lower() in ("1", "true", "yes", "on")
+
+    @app.get("/api/search")
+    def api_search() -> Any:
+        try:
+            ct = _parse_api_content_type(request.args.get("type"))
+            year_raw = request.args.get("year")
+            year = int(year_raw) if year_raw and year_raw.strip() else None
+            limit = max(1, min(int(request.args.get("limit", "50")), 500))
+            offset = max(0, int(request.args.get("offset", "0")))
+            result = svc.search_catalog(
+                q=request.args.get("q") or None,
+                content_type=ct,
+                category=request.args.get("category") or None,
+                cast=request.args.get("cast") or None,
+                plot=request.args.get("plot") or None,
+                director=request.args.get("director") or None,
+                genre=request.args.get("genre") or None,
+                year=year,
+                released_from=request.args.get("released_from") or None,
+                released_to=request.args.get("released_to") or None,
+                in_library=_parse_bool(request.args.get("in_library")),
+                limit=limit,
+                offset=offset,
+            )
+            return jsonify(result)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+    @app.get("/api/facets")
+    def api_available_facets() -> Any:
+        try:
+            ct = _parse_api_content_type(request.args.get("type"))
+            in_lib = _parse_bool(request.args.get("in_library"))
+            return jsonify(
+                {
+                    "type": ct.value if ct else "all",
+                    "in_library": in_lib,
+                    "fields": svc.available_facets(content_type=ct, in_library=in_lib),
+                }
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+    @app.get("/api/facets/<field>")
+    def api_list_facets(field: str) -> Any:
+        try:
+            ct = _parse_api_content_type(request.args.get("type"))
+            in_lib = _parse_bool(request.args.get("in_library"))
+            limit = max(1, min(int(request.args.get("limit", "100")), 1000))
+            offset = max(0, int(request.args.get("offset", "0")))
+            sort = request.args.get("sort", "count").strip().lower()
+            result = svc.list_facets(
+                field,
+                content_type=ct,
+                in_library=in_lib,
+                q=request.args.get("q") or None,
+                sort=sort,
+                limit=limit,
+                offset=offset,
+            )
+            return jsonify(result)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+    @app.get("/api/library/episodes/search")
+    def api_search_library_episodes() -> Any:
+        try:
+            q = (request.args.get("q") or "").strip()
+            limit = max(1, min(int(request.args.get("limit", "50")), 500))
+            offset = max(0, int(request.args.get("offset", "0")))
+            return jsonify(svc.search_library_episodes(q, limit=limit, offset=offset))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+    @app.get("/api/shows/<id_or_slug>")
+    def api_show_details(id_or_slug: str) -> Any:
+        return jsonify(svc.get_show_details(id_or_slug))
+
+    @app.get("/api/shows/<id_or_slug>/episodes")
+    def api_show_episodes(id_or_slug: str) -> Any:
+        season_raw = request.args.get("season")
+        season = int(season_raw) if season_raw and season_raw.strip() else None
+        return jsonify(svc.get_show_episodes(id_or_slug, season=season))
+
+    @app.get("/api/movies/<id_or_slug>")
+    def api_movie_details(id_or_slug: str) -> Any:
+        return jsonify(svc.get_movie_details(id_or_slug))
 
     return app

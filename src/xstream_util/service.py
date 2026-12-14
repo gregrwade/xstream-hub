@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import re
 import shlex
 import threading
@@ -24,6 +26,7 @@ from .cache import (
     cache_filename_metadata,
     write_cache_json,
 )
+from .catalog_db import CatalogDB
 from .config import ConnectionConfig, load_config, resolve_cache_dir
 from .downloader import (
     DownloadResult,
@@ -51,20 +54,38 @@ from .library import (
 )
 from .link_registry import register_authorized_links, resolve_authorized_link
 from .models import Category, ContentType, Episode, ShowItem, ShowMetadata, StreamLink
-from .provider import ProviderError, StreamProvider, get_provider
+from .provider import NotFoundError, ProviderError, StreamProvider, get_provider
 from .tvmaze import fetch_show_episodes
 
 logger = logging.getLogger("xstream_util")
 
 
-def configure_logging(level: int = logging.INFO) -> logging.Logger:
-    """Configure common logging format for CLI and web controllers."""
-    if not logger.handlers:
+def configure_logging(
+    level: int = logging.INFO,
+    log_file: str | Path | None = None,
+) -> logging.Logger:
+    """Configure common console and optional file logging for CLI and web controllers."""
+    formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    if not any(isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler) for h in logger.handlers):
         handler = logging.StreamHandler()
-        handler.setFormatter(
-            logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
-        )
+        handler.setFormatter(formatter)
         logger.addHandler(handler)
+    if log_file is not None:
+        log_path = Path(log_file).resolve()
+        already_attached = any(
+            isinstance(h, logging.FileHandler) and Path(getattr(h, "baseFilename", "")).resolve() == log_path
+            for h in logger.handlers
+        )
+        if not already_attached:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            file_handler = RotatingFileHandler(
+                log_path,
+                maxBytes=10 * 1024 * 1024,
+                backupCount=3,
+                encoding="utf-8",
+            )
+            file_handler.setFormatter(formatter)
+            logger.addHandler(file_handler)
     logger.setLevel(level)
     return logger
 
@@ -92,8 +113,10 @@ class XstreamService:
         self.tvmaze_dir = base_cache_dir / "tvmaze"
         self.link_registry_path = base_cache_dir / "authorized_links.json"
         self.provider_name = config.provider.strip().lower()
+        self._use_db_cache = self.provider_name == "auto"
+        target_provider = "xtream" if (provider is None and self._use_db_cache) else config.provider
         self.provider = provider or get_provider(
-            config.provider,
+            target_provider,
             url=config.url or "",
             username=config.username or "",
             password=config.password or "",
@@ -106,15 +129,30 @@ class XstreamService:
         self._skip_pattern = _compile_skip_pattern(config.skip_languages)
         self._bg_refresh_lock = threading.Lock()
         self._bg_refreshing: set[str] = set()
+        self.catalog_db = CatalogDB(base_cache_dir / "catalog.db")
+        seasons_dirs = [self.library_seasons_dir]
+        if base_cache_dir.is_dir():
+            for child in base_cache_dir.iterdir():
+                if child.is_dir() and child.name not in ("library", "media", "downloads", "tvmaze"):
+                    cand = child / "library_seasons"
+                    if cand not in seasons_dirs:
+                        seasons_dirs.append(cand)
+        backfill = self.catalog_db.backfill_library(
+            self.library_dir,
+            seasons_dirs=seasons_dirs,
+            tvmaze_dir=self.tvmaze_dir,
+        )
+        if any(backfill.values()):
+            logger.info(
+                "[%s] startup library backfill: bookmarks=%d enriched=%d episodes=%d",
+                self.provider_name,
+                backfill["bookmarks_imported"],
+                backfill["enriched"],
+                backfill["episodes_backfilled"],
+            )
 
     def _is_skipped_text(self, text: str | None) -> bool:
         return bool(text and self._skip_pattern and self._skip_pattern.search(text))
-
-    def _raw_category_names(self, content_type: ContentType) -> dict[str, str]:
-        try:
-            return {c.id: c.name for c in self.provider.get_categories(content_type)}
-        except ProviderError:
-            return {}
 
     @classmethod
     def from_config(
@@ -140,18 +178,68 @@ class XstreamService:
         logger.info("[%s] authenticate", self.provider_name)
         return self.provider.authenticate()
 
+    def _is_sync_expired(self, scope: str, ttl: float) -> bool:
+        state = self.catalog_db.get_sync_state(self.provider_name, scope)
+        if state is None:
+            return True
+        if ttl < 0:
+            return False
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(str(state["synced_at"]))).total_seconds()
+            return age > ttl
+        except ValueError:
+            return True
+
+    def _refresh_categories_from_remote(self, content_type: ContentType) -> list[Category]:
+        categories = self.provider.get_categories(content_type)
+        self.catalog_db.replace_categories(self.provider_name, content_type, categories)
+        return categories
+
+    def _refresh_catalog_from_remote(self, content_type: ContentType) -> list[ShowItem]:
+        items = self.provider.list_shows(content_type)
+        if self._skip_pattern:
+            items = [
+                i for i in items
+                if not self._is_skipped_text(i.name)
+                and not self._is_skipped_text(i.category)
+            ]
+        self.catalog_db.replace_catalog(self.provider_name, content_type, items)
+        return items
+
     def get_categories(
         self,
         content_type: ContentType,
         search: str | None = None,
     ) -> list[Category]:
-        categories = self.provider.get_categories(content_type)
-        if self._should_write_cache:
-            write_cache_json(
-                self.cache_dir,
-                cache_filename_categories(content_type),
-                [c.to_dict() for c in categories],
-            )
+        if self._use_db_cache:
+            scope = f"categories_{content_type.value}"
+            state = self.catalog_db.get_sync_state(self.provider_name, scope)
+            if state is not None:
+                rows = self.catalog_db.get_categories(self.provider_name, content_type)
+                categories = [
+                    Category(
+                        id=str(r["category_id"]),
+                        name=str(r["name"]),
+                        content_type=content_type,
+                        parent_id=r.get("parent_id"),
+                    )
+                    for r in rows
+                ]
+                if self._is_sync_expired(scope, float(self.config.max_age)):
+                    self._trigger_library_bg_refresh(
+                        f"cat:{content_type.value}",
+                        lambda ct=content_type: self._refresh_categories_from_remote(ct),
+                    )
+            else:
+                categories = self._refresh_categories_from_remote(content_type)
+        else:
+            categories = self.provider.get_categories(content_type)
+            if self._should_write_cache:
+                write_cache_json(
+                    self.cache_dir,
+                    cache_filename_categories(content_type),
+                    [c.to_dict() for c in categories],
+                )
         if not any(c.id.lower() == "all" for c in categories):
             categories = [
                 Category(id="all", name="ALL", content_type=content_type),
@@ -177,64 +265,95 @@ class XstreamService:
     def list_shows(
         self,
         content_type: ContentType,
-        category_id: str | None = None,
+        category: str | None = None,
         search: str | None = None,
     ) -> list[ShowItem]:
-        effective_category_id = (
-            None if (category_id and category_id.lower() == "all") else category_id
+        effective_category = (
+            None if (category and category.lower() == "all") else category
         )
-        if self._skip_pattern:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                items_fut = pool.submit(
-                    self.provider.list_shows,
-                    content_type,
-                    category_id=effective_category_id,
-                    search=search,
+        if self._use_db_cache:
+            scope = f"catalog_{content_type.value}"
+            state = self.catalog_db.get_sync_state(self.provider_name, scope)
+            if state is None:
+                self._refresh_catalog_from_remote(content_type)
+            elif self._is_sync_expired(scope, float(self.config.max_age)):
+                self._trigger_library_bg_refresh(
+                    f"list:{content_type.value}",
+                    lambda ct=content_type: self._refresh_catalog_from_remote(ct),
                 )
-                cats_fut = pool.submit(self._raw_category_names, content_type)
-                items = items_fut.result()
-                cat_names = cats_fut.result()
+            items = self.catalog_db.get_catalog_items(
+                content_type=content_type,
+                provider=self.provider_name,
+                category=effective_category,
+                search=search,
+            )
+            if self._skip_pattern:
+                items = [
+                    i for i in items
+                    if not self._is_skipped_text(i.name)
+                    and not self._is_skipped_text(i.category)
+                ]
         else:
             items = self.provider.list_shows(
                 content_type,
-                category_id=effective_category_id,
+                category=effective_category,
                 search=search,
             )
-            cat_names = {}
-        if self._should_write_cache:
-            write_cache_json(
-                self.cache_dir,
-                cache_filename_list(
-                    content_type,
-                    category_id=effective_category_id,
-                    search=search,
-                ),
-                [i.to_dict() for i in items],
-            )
-        if self._skip_pattern:
-            items = [
-                i for i in items
-                if not self._is_skipped_text(i.name)
-                and not self._is_skipped_text(cat_names.get(i.category_id or ""))
-            ]
+            if self._should_write_cache:
+                write_cache_json(
+                    self.cache_dir,
+                    cache_filename_list(
+                        content_type,
+                        category=effective_category,
+                        search=search,
+                    ),
+                    [i.to_dict() for i in items],
+                )
+            if self._skip_pattern:
+                items = [
+                    i for i in items
+                    if not self._is_skipped_text(i.name)
+                    and not self._is_skipped_text(i.category)
+                ]
+            if effective_category is None and search is None:
+                self.catalog_db.replace_catalog(self.provider_name, content_type, items)
         logger.info(
-            "[%s] list_shows type=%s category_id=%r search=%r -> %d",
+            "[%s] list_shows type=%s category=%r search=%r -> %d",
             self.provider_name,
             content_type.value,
-            category_id,
+            category,
             search,
             len(items),
         )
         return items
 
     def get_metadata(self, content_type: ContentType, item_id: str) -> ShowMetadata:
-        meta = self.provider.get_metadata(content_type, item_id)
-        if self._should_write_cache:
-            write_cache_json(
-                self.cache_dir,
-                cache_filename_metadata(content_type, item_id),
-                meta.to_dict(),
+        if self._use_db_cache:
+            cached_meta = self.catalog_db.get_cached_metadata(
+                self.provider_name, content_type, item_id, max_age=None
             )
+            if cached_meta is not None:
+                if self.catalog_db.get_cached_metadata(
+                    self.provider_name,
+                    content_type,
+                    item_id,
+                    max_age=float(self.config.max_age),
+                ) is None:
+                    self._trigger_library_bg_refresh(
+                        f"meta:{content_type.value}:{item_id}",
+                        lambda ct=content_type, iid=item_id: self._fetch_and_store_metadata(ct, iid),
+                    )
+                logger.info(
+                    "[%s] get_metadata type=%s id=%s -> %r",
+                    self.provider_name,
+                    content_type.value,
+                    item_id,
+                    cached_meta.name,
+                )
+                return cached_meta
+            meta = self._fetch_and_store_metadata(content_type, item_id)
+        else:
+            meta = self._fetch_and_store_metadata(content_type, item_id)
         logger.info(
             "[%s] get_metadata type=%s id=%s -> %r",
             self.provider_name,
@@ -242,6 +361,19 @@ class XstreamService:
             item_id,
             meta.name,
         )
+        return meta
+
+    def _fetch_and_store_metadata(self, content_type: ContentType, item_id: str) -> ShowMetadata:
+        meta = self.provider.get_metadata(content_type, item_id)
+        if self._should_write_cache:
+            write_cache_json(
+                self.cache_dir,
+                cache_filename_metadata(content_type, item_id),
+                meta.to_dict(),
+            )
+        self.catalog_db.enrich_catalog_item(self.provider_name, content_type, item_id, meta)
+        if content_type == ContentType.SERIES and meta.episodes:
+            self.catalog_db.replace_provider_episodes(self.provider_name, item_id, meta.episodes)
         return meta
 
     def get_stream_links(
@@ -273,7 +405,7 @@ class XstreamService:
     def sync_cache(
         self,
         content_type: ContentType,
-        category_id: str | None = None,
+        category: str | None = None,
         search: str | None = None,
     ) -> dict[str, Any]:
         source = (
@@ -289,18 +421,29 @@ class XstreamService:
         )
         items = source.list_shows(
             content_type,
-            category_id=category_id,
+            category=category,
             search=search,
         )
         write_cache_json(
             self.cache_dir,
             cache_filename_list(
                 content_type,
-                category_id=category_id,
+                category=category,
                 search=search,
             ),
             [i.to_dict() for i in items],
         )
+        if category is None and search is None:
+            filtered = (
+                [
+                    i for i in items
+                    if not self._is_skipped_text(i.name)
+                    and not self._is_skipped_text(i.category)
+                ]
+                if self._skip_pattern
+                else items
+            )
+            self.catalog_db.replace_catalog(self.provider_name, content_type, filtered)
         logger.info(
             "[%s] sync_cache type=%s categories=%d items=%d cache_dir=%s",
             self.provider_name,
@@ -490,6 +633,38 @@ class XstreamService:
         meta = self.get_metadata(content_type, item_id)
         slug = canonical_slug(meta.name or item_id)
         entry = bookmark_show(self.library_dir, meta, slug)
+        cat_rows = self.catalog_db.get_catalog_item_by_id_or_slug(
+            item_id, content_type=content_type, provider=self.provider_name
+        )
+        cat_name = cat_rows[0].get("category") if cat_rows else None
+        tmdb_id = cat_rows[0].get("tmdb_id") if cat_rows else None
+        self.catalog_db.upsert_library_item(
+            content_type=content_type,
+            slug=slug,
+            name=clean_display_title(meta.name or slug),
+            category=cat_name,
+            plot=meta.plot,
+            cast_text=meta.cast,
+            director=meta.director,
+            genre=meta.genre,
+            release_date=meta.release_date,
+            rating=meta.rating,
+            cover_url=meta.cover_url,
+            tmdb_id=tmdb_id,
+        )
+        if content_type == ContentType.SERIES and meta.episodes:
+            self.catalog_db.replace_library_episodes(
+                slug,
+                [
+                    {
+                        "season_num": ep.season_num,
+                        "episode_num": ep.episode_num,
+                        "title": ep.title,
+                        "plot": ep.plot,
+                    }
+                    for ep in meta.episodes
+                ],
+            )
         logger.info(
             "[%s] bookmark_item type=%s id=%s slug=%s",
             self.provider_name,
@@ -501,12 +676,14 @@ class XstreamService:
 
     def remove_bookmark(self, slug: str) -> bool:
         removed = delete_bookmark(self.library_dir, slug)
+        db_removed = self.catalog_db.remove_library_item(None, slug)
+        self.catalog_db.delete_library_sources(slug)
         for cache_subdir in (self.library_seasons_dir, self.library_vod_dir):
             cache_file = cache_subdir / f"{slug}.json"
             if cache_file.is_file():
                 cache_file.unlink()
-        logger.info("[%s] remove_bookmark slug=%s removed=%s", self.provider_name, slug, removed)
-        return removed
+        logger.info("[%s] remove_bookmark slug=%s removed=%s", self.provider_name, slug, removed or db_removed)
+        return removed or db_removed
 
     def clear_non_media_caches(self) -> int:
         """Clear TVMaze, season/VOD metadata, and provider JSON caches; keep media/library/downloads."""
@@ -545,14 +722,21 @@ class XstreamService:
                         f.unlink()
                         removed += 1
 
+        self.catalog_db.clear_catalog()
         logger.info("[%s] clear_non_media_caches -> removed %d files", self.provider_name, removed)
         return removed
 
+    def get_library_bookmark(self, slug: str) -> dict[str, Any]:
+        item = self.catalog_db.get_library_item(slug)
+        if item is None:
+            raise NotFoundError(f"Show {slug!r} is not in the Media Library")
+        return item
+
     def is_bookmarked(self, slug: str) -> bool:
-        return (self.library_dir / f"{slug}.json").is_file()
+        return self.catalog_db.get_library_item(slug) is not None
 
     def list_library(self) -> list[dict[str, Any]]:
-        bookmarks = list_bookmarks(self.library_dir)
+        bookmarks = self.catalog_db.list_library_items()
         local = find_local_media(self.media_dir, Path(self.config.downloads_dir))
         for entry in bookmarks:
             slug = str(entry["slug"])
@@ -565,10 +749,18 @@ class XstreamService:
         return bookmarks
 
     def list_orphaned_media(self) -> list[dict[str, Any]]:
+        active_paths = {
+            Path(str(job["path"]))
+            for job in list_download_jobs(self.downloads_state_dir, include_dismissed=True)
+            if job.get("status") in ("queued", "downloading") and job.get("path")
+        }
+        bookmarked_slugs = {str(b["slug"]) for b in self.catalog_db.list_library_items()}
         orphans = find_orphaned_media(
             self.library_dir,
             self.media_dir,
             Path(self.config.downloads_dir),
+            exclude_paths=active_paths,
+            bookmarked_slugs=bookmarked_slugs,
         )
         logger.info("[%s] list_orphaned_media -> %d", self.provider_name, len(orphans))
         return orphans
@@ -597,6 +789,13 @@ class XstreamService:
             self.media_dir,
             Path(self.config.downloads_dir),
             item_slug,
+        )
+        ct_val = str(entry.get("content_type") or ContentType.SERIES.value)
+        ct = ContentType(ct_val) if ct_val in ("series", "vod", "live") else ContentType.SERIES
+        self.catalog_db.upsert_library_item(
+            content_type=ct,
+            slug=str(entry["slug"]),
+            name=str(entry.get("name") or entry["slug"]),
         )
         logger.info(
             "[%s] bookmark_orphan item_slug=%s show_slug=%s",
@@ -662,33 +861,32 @@ class XstreamService:
         if self.provider_name != "auto":
             return None
 
-        now = time.time()
         provider_ttl = float(self.config.max_age)
         expired_provider_tasks: list[tuple[str, Callable[[], Any]]] = []
 
         for ct in (ContentType.SERIES, ContentType.VOD):
-            cat_file = self.cache_dir / cache_filename_categories(ct)
-            if cat_file.is_file() and (now - cat_file.stat().st_mtime) > provider_ttl:
+            cat_scope = f"categories_{ct.value}"
+            if self.catalog_db.get_sync_state(self.provider_name, cat_scope) is not None and self._is_sync_expired(cat_scope, provider_ttl):
                 expired_provider_tasks.append(
-                    (cat_file.name, lambda c=ct: self.provider.get_categories(c, max_age=0))
+                    (cat_scope, lambda c=ct: self._refresh_categories_from_remote(c))
                 )
-            list_file = self.cache_dir / cache_filename_list(ct)
-            if list_file.is_file() and (now - list_file.stat().st_mtime) > provider_ttl:
+            cat_scope_list = f"catalog_{ct.value}"
+            if self.catalog_db.get_sync_state(self.provider_name, cat_scope_list) is not None and self._is_sync_expired(cat_scope_list, provider_ttl):
                 expired_provider_tasks.append(
-                    (list_file.name, lambda c=ct: self.provider.list_shows(c, max_age=0))
+                    (cat_scope_list, lambda c=ct: self._refresh_catalog_from_remote(c))
                 )
 
-        expired_series: list[str] = []
-        if self.library_seasons_dir.is_dir():
-            for f in sorted(self.library_seasons_dir.glob("*.json")):
-                if f.is_file() and (now - f.stat().st_mtime) > 86400.0:
-                    expired_series.append(f.stem)
-
-        expired_vod: list[str] = []
-        if self.library_vod_dir.is_dir():
-            for f in sorted(self.library_vod_dir.glob("*.json")):
-                if f.is_file() and (now - f.stat().st_mtime) > 86400.0:
-                    expired_vod.append(f.stem)
+        expired_sources = self.catalog_db.list_expired_library_sources(
+            self.provider_name, max_age=86400.0
+        )
+        expired_series = [slug for ct_val, slug in expired_sources if ct_val == ContentType.SERIES.value]
+        seen_series = set(expired_series)
+        for lib_item in self.catalog_db.list_library_items(ContentType.SERIES):
+            slug = str(lib_item["slug"])
+            if slug not in seen_series and not self.catalog_db.list_library_episodes(slug):
+                expired_series.append(slug)
+                seen_series.add(slug)
+        expired_vod = [slug for ct_val, slug in expired_sources if ct_val == ContentType.VOD.value]
 
         total_tasks = len(expired_provider_tasks) + len(expired_series) + len(expired_vod)
         if total_tasks == 0:
@@ -740,14 +938,12 @@ class XstreamService:
         list[dict[str, Any]],
         bool,
     ] | None:
-        cache_file = self.library_seasons_dir / f"{slug}.json"
-        if not cache_file.is_file():
+        loaded = self.catalog_db.get_library_sources(
+            self.provider_name, ContentType.SERIES, slug, max_age=max_age
+        )
+        if loaded is None:
             return None
-        is_expired = max_age >= 0 and (time.time() - cache_file.stat().st_mtime) > max_age
-        try:
-            data = json.loads(cache_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return None
+        data, is_expired = loaded
         if not isinstance(data, dict):
             return None
         raw_eps = data.get("episodes")
@@ -769,16 +965,14 @@ class XstreamService:
         iptv_matches: list[dict[str, Any]],
         iptv_links: list[dict[str, Any]],
     ) -> None:
-        self.library_seasons_dir.mkdir(parents=True, exist_ok=True)
-        cache_file = self.library_seasons_dir / f"{slug}.json"
         payload = {
             "episodes": [ep_map[k] for k in sorted(ep_map)],
             "iptv_matches": iptv_matches,
             "iptv_links": iptv_links,
         }
-        tmp = cache_file.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(cache_file)
+        self.catalog_db.save_library_sources(
+            self.provider_name, ContentType.SERIES, slug, payload
+        )
 
     def get_library_series(
         self,
@@ -789,7 +983,7 @@ class XstreamService:
         max_age: float = 86400.0,
     ) -> dict[str, Any]:
         t_total = time.perf_counter()
-        bookmark = get_bookmark(self.library_dir, slug)
+        bookmark = self.get_library_bookmark(slug)
         query = slug.replace("_", " ")
         t_local = time.perf_counter()
         local = find_local_media(self.media_dir, Path(self.config.downloads_dir))
@@ -824,7 +1018,13 @@ class XstreamService:
             # 1 & 2. Fetch TVMaze episodes and IPTV show candidates in parallel
             def _fetch_tvmaze() -> tuple[list[Any], float]:
                 t0 = time.perf_counter()
-                eps = fetch_show_episodes(query=query, cache_dir=self.tvmaze_dir, slug=slug)
+                eps = fetch_show_episodes(
+                    query=query,
+                    cache_dir=None,
+                    slug=slug,
+                    max_age=0.0 if refresh else 86400.0,
+                    catalog_db=self.catalog_db,
+                )
                 return eps, (time.perf_counter() - t0) * 1000.0
 
             def _fetch_iptv_candidates() -> tuple[list[ShowItem], float]:
@@ -848,6 +1048,7 @@ class XstreamService:
                     "episode_num": ep.episode_num,
                     "title": ep.title,
                     "duration": ep.duration,
+                    "rating": getattr(ep, "rating", None),
                 }
 
             iptv_matches = []
@@ -902,6 +1103,7 @@ class XstreamService:
 
             t_save = time.perf_counter()
             self._save_cached_library_series(slug, ep_map, iptv_matches, raw_iptv_links)
+            self.catalog_db.replace_library_episodes(slug, list(ep_map.values()))
             save_ms = (time.perf_counter() - t_save) * 1000.0
             logger.info(
                 "[%s] get_library_series slug=%s seasons_cache=%s tvmaze=%.1fms (%d eps) list_shows=%.1fms (%d cands) links=%.1fms (%d matches) save=%.1fms local_scan=%.1fms",
@@ -1013,8 +1215,32 @@ class XstreamService:
             len(all_seasons),
             len(episodes_out),
         )
+        guide = self.catalog_db.get_episode_guide(slug, source="tvmaze", max_age=None)
+        average_rating: str | None = guide.get("rating") if guide else None
+        if not average_rating:
+            ep_scores: list[float] = []
+            for ep_val in ep_map.values():
+                if ep_val.get("rating") is not None:
+                    try:
+                        ep_scores.append(float(ep_val["rating"]))
+                    except (TypeError, ValueError):
+                        pass
+            if ep_scores:
+                average_rating = f"{sum(ep_scores) / len(ep_scores):.1f}"
+        if average_rating and average_rating != bookmark.get("rating"):
+            self.catalog_db.upsert_library_item(
+                content_type=ContentType.SERIES,
+                slug=slug,
+                name=str(bookmark.get("name") or slug),
+                rating=average_rating,
+            )
+            bookmark["rating"] = average_rating
+        elif not average_rating:
+            average_rating = bookmark.get("rating")
+
         return {
             "bookmark": bookmark,
+            "average_rating": average_rating,
             "seasons": all_seasons,
             "selected_season": selected_season,
             "episodes": episodes_out,
@@ -1026,24 +1252,20 @@ class XstreamService:
         slug: str,
         max_age: float,
     ) -> tuple[list[dict[str, Any]], bool] | None:
-        cache_file = self.library_vod_dir / f"{slug}.json"
-        if not cache_file.is_file():
+        loaded = self.catalog_db.get_library_sources(
+            self.provider_name, ContentType.VOD, slug, max_age=max_age
+        )
+        if loaded is None:
             return None
-        is_expired = max_age >= 0 and (time.time() - cache_file.stat().st_mtime) > max_age
-        try:
-            data = json.loads(cache_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return None
+        data, is_expired = loaded
         if not isinstance(data, dict) or not isinstance(data.get("vod_links"), list):
             return None
         return data["vod_links"], is_expired
 
     def _save_cached_library_vod(self, slug: str, vod_links: list[dict[str, Any]]) -> None:
-        self.library_vod_dir.mkdir(parents=True, exist_ok=True)
-        cache_file = self.library_vod_dir / f"{slug}.json"
-        tmp = cache_file.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps({"vod_links": vod_links}, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(cache_file)
+        self.catalog_db.save_library_sources(
+            self.provider_name, ContentType.VOD, slug, {"vod_links": vod_links}
+        )
 
     def get_library_vod(
         self,
@@ -1052,7 +1274,7 @@ class XstreamService:
         refresh: bool = False,
         max_age: float = 86400.0,
     ) -> dict[str, Any]:
-        bookmark = get_bookmark(self.library_dir, slug)
+        bookmark = self.get_library_bookmark(slug)
         query = slug.replace("_", " ")
         local = find_local_media(self.media_dir, Path(self.config.downloads_dir)).get(slug)
         service_label = self.config.title or self.config.profile or self.provider_name
@@ -1148,6 +1370,288 @@ class XstreamService:
             "local": local,
             "sources": sources,
         }
+
+    # --- High-Level Search, Facets & Catalog API ---
+
+    def _ensure_catalog_loaded(self, content_type: ContentType | None) -> None:
+        types = [content_type] if content_type is not None else [ContentType.SERIES, ContentType.VOD]
+        for ct in types:
+            if self.catalog_db.get_sync_state(self.provider_name, f"catalog_{ct.value}") is None:
+                try:
+                    self.list_shows(ct)
+                except ProviderError:
+                    pass
+
+    def search_catalog(
+        self,
+        *,
+        q: str | None = None,
+        content_type: ContentType | None = None,
+        category: str | None = None,
+        cast: str | None = None,
+        plot: str | None = None,
+        director: str | None = None,
+        genre: str | None = None,
+        year: int | None = None,
+        released_from: str | None = None,
+        released_to: str | None = None,
+        in_library: bool = False,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        has_narrow_filter = any(
+            v is not None and str(v).strip() != ""
+            for v in (category, cast, plot, director, genre, year, released_from, released_to)
+        )
+        if q and len(q.strip()) < 2 and not has_narrow_filter and not in_library:
+            raise ValueError("Search query 'q' must be at least 2 characters when no other filters are set")
+        if not in_library:
+            self._ensure_catalog_loaded(content_type)
+        result = self.catalog_db.search_catalog(
+            q=q,
+            content_type=content_type,
+            category=category,
+            cast=cast,
+            plot=plot,
+            director=director,
+            genre=genre,
+            year=year,
+            released_from=released_from,
+            released_to=released_to,
+            in_library=in_library,
+            provider=None if in_library else self.provider_name,
+            limit=limit,
+            offset=offset,
+        )
+        logger.info(
+            "[%s] search_catalog type=%s in_library=%s q=%r -> %d/%d",
+            self.provider_name,
+            content_type.value if content_type else "all",
+            in_library,
+            q,
+            len(result["items"]),
+            result["total"],
+        )
+        return result
+
+    def list_facets(
+        self,
+        field: str,
+        *,
+        content_type: ContentType | None = None,
+        in_library: bool = False,
+        q: str | None = None,
+        sort: str = "count",
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        if not in_library:
+            self._ensure_catalog_loaded(content_type)
+        return self.catalog_db.list_facets(
+            field,
+            content_type=content_type,
+            in_library=in_library,
+            q=q,
+            sort=sort,
+            limit=limit,
+            offset=offset,
+            provider=None if in_library else self.provider_name,
+        )
+
+    def available_facets(
+        self,
+        *,
+        content_type: ContentType | None = None,
+        in_library: bool = False,
+    ) -> list[str]:
+        if not in_library:
+            self._ensure_catalog_loaded(content_type)
+        return self.catalog_db.available_facets(
+            content_type=content_type,
+            in_library=in_library,
+            provider=None if in_library else self.provider_name,
+        )
+
+    def search_library_episodes(
+        self,
+        q: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        if len(q.strip()) < 2:
+            raise ValueError("Episode search query 'q' must be at least 2 characters")
+        return self.catalog_db.search_library_episodes(q, limit=limit, offset=offset)
+
+    def _collect_show_episodes(self, slug: str, item_id: str) -> list[dict[str, Any]]:
+        ep_map: dict[tuple[int, int], dict[str, Any]] = {}
+
+        lib_eps = self.catalog_db.list_library_episodes(slug)
+        if not lib_eps:
+            guide = self.catalog_db.get_episode_guide(slug, max_age=None)
+            if guide and not guide.get("not_found"):
+                lib_eps = guide.get("episodes", [])
+        for ep in lib_eps:
+            s_num = ep.get("season_num")
+            e_num = ep.get("episode_num")
+            if s_num is None or e_num is None:
+                continue
+            key = (int(s_num), int(e_num))
+            ep_map[key] = {
+                "id": None,
+                "season_num": key[0],
+                "episode_num": key[1],
+                "title": ep.get("title") or f"Episode {key[1]}",
+                "container_extension": None,
+                "duration": ep.get("duration"),
+                "air_date": ep.get("air_date"),
+                "plot": ep.get("plot"),
+                "rating": ep.get("rating"),
+            }
+
+        if item_id and item_id != slug:
+            prov_eps = self.catalog_db.get_provider_episodes(self.provider_name, item_id)
+            if not prov_eps:
+                try:
+                    prov_eps = self.get_metadata(ContentType.SERIES, item_id).episodes
+                except ProviderError:
+                    prov_eps = []
+            for ep in prov_eps:
+                key = (int(ep.season_num), int(ep.episode_num))
+                existing = ep_map.get(key)
+                if existing is None:
+                    ep_map[key] = ep.to_dict()
+                else:
+                    existing["id"] = ep.id
+                    existing["container_extension"] = ep.container_extension
+                    if not existing.get("duration") and ep.duration:
+                        existing["duration"] = ep.duration
+                    if not existing.get("plot") and ep.plot:
+                        existing["plot"] = ep.plot
+
+        return [ep_map[k] for k in sorted(ep_map)]
+
+    def get_show_details(self, id_or_slug: str) -> dict[str, Any]:
+        self._ensure_catalog_loaded(ContentType.SERIES)
+        lib = self.catalog_db.get_library_item(id_or_slug, ContentType.SERIES)
+        matches = self.catalog_db.get_catalog_item_by_id_or_slug(
+            id_or_slug, content_type=ContentType.SERIES, provider=self.provider_name
+        )
+        if not matches and lib is None:
+            meta = self.get_metadata(ContentType.SERIES, id_or_slug)
+            eps = [e.to_dict() for e in meta.episodes]
+            seasons = sorted({int(e.season_num) for e in meta.episodes})
+            return {
+                **meta.to_dict(),
+                "slug": canonical_slug(meta.name or id_or_slug),
+                "in_library": False,
+                "seasons": seasons,
+                "season_count": len(seasons),
+                "episode_count": len(eps),
+                "episodes": eps,
+            }
+        primary = matches[0] if matches else {}
+        item_id = str(primary.get("provider_item_id") or "")
+        if item_id and (not primary.get("plot") or not self.catalog_db.get_provider_episodes(self.provider_name, item_id)):
+            try:
+                meta = self.get_metadata(ContentType.SERIES, item_id)
+                primary = self.catalog_db.get_catalog_item_by_id_or_slug(
+                    item_id, content_type=ContentType.SERIES, provider=self.provider_name
+                )[0]
+                if lib is not None:
+                    self.catalog_db.upsert_library_item(
+                        content_type=ContentType.SERIES,
+                        slug=str(lib["slug"]),
+                        name=str(lib["name"]),
+                        category=primary.get("category"),
+                        plot=meta.plot,
+                        cast_text=meta.cast,
+                        director=meta.director,
+                        genre=meta.genre,
+                        release_date=meta.release_date,
+                        rating=meta.rating,
+                        cover_url=meta.cover_url,
+                    )
+            except ProviderError:
+                pass
+        base = dict(lib) if lib is not None else dict(primary)
+        if "cast_text" in base:
+            base["cast"] = base.pop("cast_text")
+        slug = str(base.get("slug") or canonical_slug(str(base.get("name") or id_or_slug)))
+        resolved_id = str(primary.get("provider_item_id") or slug or id_or_slug)
+        all_eps = self._collect_show_episodes(slug, resolved_id)
+        seasons = sorted({int(ep["season_num"]) for ep in all_eps if ep.get("season_num") is not None})
+        base["id"] = resolved_id
+        base["slug"] = slug
+        base["in_library"] = lib is not None
+        base["seasons"] = seasons
+        base["season_count"] = len(seasons)
+        base["episode_count"] = len(all_eps)
+        return base
+
+    def get_show_episodes(self, id_or_slug: str, season: int | None = None) -> dict[str, Any]:
+        details = self.get_show_details(id_or_slug)
+        slug = str(details.get("slug") or id_or_slug)
+        item_id = str(details.get("id") or "")
+        all_eps = self._collect_show_episodes(slug, item_id)
+        filtered = (
+            [ep for ep in all_eps if int(ep["season_num"]) == int(season)]
+            if season is not None
+            else all_eps
+        )
+        return {
+            "show": details,
+            "season": season,
+            "seasons": details["seasons"],
+            "season_count": details["season_count"],
+            "episode_count": len(filtered),
+            "episodes": filtered,
+        }
+
+    def get_movie_details(self, id_or_slug: str) -> dict[str, Any]:
+        self._ensure_catalog_loaded(ContentType.VOD)
+        lib = self.catalog_db.get_library_item(id_or_slug, ContentType.VOD)
+        matches = self.catalog_db.get_catalog_item_by_id_or_slug(
+            id_or_slug, content_type=ContentType.VOD, provider=self.provider_name
+        )
+        if not matches and lib is None:
+            meta = self.get_metadata(ContentType.VOD, id_or_slug)
+            return {
+                **meta.to_dict(),
+                "slug": canonical_slug(meta.name or id_or_slug),
+                "in_library": False,
+            }
+        primary = matches[0] if matches else {}
+        item_id = str(primary.get("provider_item_id") or "")
+        if item_id and not primary.get("plot"):
+            try:
+                meta = self.get_metadata(ContentType.VOD, item_id)
+                primary = self.catalog_db.get_catalog_item_by_id_or_slug(
+                    item_id, content_type=ContentType.VOD, provider=self.provider_name
+                )[0]
+                if lib is not None:
+                    self.catalog_db.upsert_library_item(
+                        content_type=ContentType.VOD,
+                        slug=str(lib["slug"]),
+                        name=str(lib["name"]),
+                        category=primary.get("category"),
+                        plot=meta.plot,
+                        cast_text=meta.cast,
+                        director=meta.director,
+                        genre=meta.genre,
+                        release_date=meta.release_date,
+                        rating=meta.rating,
+                        cover_url=meta.cover_url,
+                    )
+            except ProviderError:
+                pass
+        base = dict(lib) if lib is not None else dict(primary)
+        if "cast_text" in base:
+            base["cast"] = base.pop("cast_text")
+        base["id"] = str(primary.get("provider_item_id") or base.get("slug") or id_or_slug)
+        base["slug"] = str(base.get("slug") or canonical_slug(str(base.get("name") or id_or_slug)))
+        base["in_library"] = lib is not None
+        return base
 
 
 def _compile_skip_pattern(skip_languages: tuple[str, ...]) -> re.Pattern[str] | None:

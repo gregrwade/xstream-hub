@@ -184,14 +184,14 @@ class AutoCacheProvider(StreamProvider):
     def list_shows(
         self,
         content_type: ContentType,
-        category_id: str | None = None,
+        category: str | None = None,
         search: str | None = None,
         max_age: float | None = None,
     ) -> list[ShowItem]:
-        if search and category_id is None:
+        if search and category is None:
             all_items = self.list_shows(
                 content_type,
-                category_id=None,
+                category=None,
                 search=None,
                 max_age=max_age,
             )
@@ -201,18 +201,18 @@ class AutoCacheProvider(StreamProvider):
         return self._get_or_refresh(
             cache_fn=lambda age: self.cache.list_shows(
                 content_type,
-                category_id=category_id,
+                category=category,
                 search=search,
                 max_age=age,
             ),
             remote_fn=lambda: self.remote.list_shows(
                 content_type,
-                category_id=category_id,
+                category=category,
                 search=search,
             ),
             cache_filename=cache_filename_list(
                 content_type,
-                category_id=category_id,
+                category=category,
                 search=search,
             ),
             serialize=lambda items: [i.to_dict() for i in items],

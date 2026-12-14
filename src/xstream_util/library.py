@@ -196,6 +196,11 @@ def clean_display_title(name: str) -> str:
     return cleaned or name.strip()
 
 
+def canonical_slug(name: str) -> str:
+    """Normalize a show/movie title into a durable canonical slug."""
+    return re.sub(r"[^a-z0-9]+", "_", clean_display_title(name).lower()).strip("_") or "stream"
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -409,12 +414,24 @@ def find_orphaned_media(
     library_dir: Path,
     media_dir: Path,
     downloads_dir: Path,
+    *,
+    exclude_paths: set[Path] | None = None,
+    bookmarked_slugs: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Return downloaded media items whose show/movie is not in the Media Library."""
-    bookmarked_slugs = {str(b["slug"]) for b in list_bookmarks(library_dir)}
+    if bookmarked_slugs is None:
+        bookmarked_slugs = {str(b["slug"]) for b in list_bookmarks(library_dir)}
     local = find_local_media(media_dir, downloads_dir)
+    excluded = {p.resolve() for p in exclude_paths} if exclude_paths else set()
     orphans: list[dict[str, Any]] = []
     for item_slug, info in local.items():
+        raw_path = info.get("path")
+        if excluded and raw_path:
+            try:
+                if Path(str(raw_path)).resolve() in excluded:
+                    continue
+            except OSError:
+                pass
         rel_path = str(info.get("rel_path") or info.get("filename") or item_slug)
         guess = guess_media_info(rel_path)
         show_slug = guess["show_slug"] or _parent_show_slug(item_slug)[0]

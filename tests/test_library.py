@@ -261,7 +261,7 @@ class TestVirtualMediaLibrary(unittest.TestCase):
                 self.list_calls = 0
                 self.link_calls = 0
 
-            def list_shows(self, content_type, category_id=None, search=None):
+            def list_shows(self, content_type, category=None, search=None):
                 self.list_calls += 1
                 return [ShowItem(id="99", name="The Expanse", content_type=ContentType.SERIES)]
 
@@ -337,7 +337,7 @@ class TestVirtualMediaLibrary(unittest.TestCase):
                 self.list_calls = 0
                 self.link_calls = 0
 
-            def list_shows(self, content_type, category_id=None, search=None):
+            def list_shows(self, content_type, category=None, search=None):
                 self.list_calls += 1
                 return [ShowItem(id="55", name="Thunderbolts*", content_type=ContentType.VOD)]
 
@@ -487,21 +487,44 @@ class TestVirtualMediaLibrary(unittest.TestCase):
             self.assertIsNone(svc.refresh_expired_caches_async())
             self.assertEqual(provider.cat_calls, 0)
 
-            # Fresh cache file -> startup refresh does nothing
-            cat_file = cache_dir / "categories_series.json"
-            cat_file.parent.mkdir(parents=True, exist_ok=True)
-            cat_file.write_text('[{"id": "1", "name": "Action", "content_type": "series"}]', encoding="utf-8")
+            # Fresh cache in catalog.db -> startup refresh does nothing
+            from datetime import datetime, timedelta, timezone
+            from xstream_util.models import Category
+
+            svc.catalog_db.replace_categories(
+                "auto",
+                ContentType.SERIES,
+                [Category(id="1", name="Action", content_type=ContentType.SERIES)],
+            )
             self.assertIsNone(svc.refresh_expired_caches_async())
             self.assertEqual(provider.cat_calls, 0)
 
-            # Backdate only categories_series.json past max_age -> refreshed async
-            old = time.time() - 120.0
-            os.utime(cat_file, (old, old))
+            # Backdate only categories_series sync_state past max_age -> refreshed async
+            old_iso = (datetime.now(timezone.utc) - timedelta(seconds=120)).isoformat()
+            with svc.catalog_db._connect() as conn:
+                conn.execute(
+                    "UPDATE sync_state SET synced_at = ? WHERE provider = ? AND scope = ?",
+                    (old_iso, "auto", "categories_series"),
+                )
             thread = svc.refresh_expired_caches_async()
             self.assertIsNotNone(thread)
             thread.join(timeout=5.0)
             self.assertEqual(provider.cat_calls, 1)
             self.assertEqual(provider.list_calls, 0)
+
+            # Bookmarked series with 0 library_episodes is also populated on startup
+            svc.catalog_db.upsert_library_item(
+                content_type=ContentType.SERIES,
+                slug="the_expanse",
+                name="The Expanse",
+            )
+            from unittest import mock
+
+            with mock.patch("xstream_util.service.fetch_show_episodes", return_value=[]):
+                thread2 = svc.refresh_expired_caches_async()
+                self.assertIsNotNone(thread2)
+                thread2.join(timeout=5.0)
+            self.assertEqual(provider.list_calls, 1)
 
     def test_guess_media_info_and_import_relocates_and_conforms_filename(self) -> None:
         from xstream_util.library import guess_media_info
@@ -576,6 +599,48 @@ class TestVirtualMediaLibrary(unittest.TestCase):
             self.assertFalse(unconformed.exists())
             self.assertFalse(season_dir.exists())
             self.assertTrue((dl_dir / "the_expanse" / "the_expanse_s01e02.mkv").is_file())
+
+    def test_active_downloads_excluded_from_orphaned_media(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache_dir = root / "cache"
+            dl_dir = root / "downloads"
+            svc = XstreamService(
+                config=ConnectionConfig(provider="cache", downloads_dir=str(dl_dir)),
+                cache_dir=cache_dir,
+            )
+            svc.downloads_state_dir.mkdir(parents=True, exist_ok=True)
+
+            active_file = dl_dir / "fallout" / "fallout_s01e01.mkv"
+            active_file.parent.mkdir(parents=True, exist_ok=True)
+            active_file.write_bytes(b"partial")
+
+            queued_file = dl_dir / "silo" / "silo_s01e01.mkv"
+            queued_file.parent.mkdir(parents=True, exist_ok=True)
+            queued_file.write_bytes(b"queued")
+
+            done_file = dl_dir / "severance" / "severance_s01e01.mkv"
+            done_file.parent.mkdir(parents=True, exist_ok=True)
+            done_file.write_bytes(b"done")
+
+            (svc.downloads_state_dir / "tok1.json").write_text(
+                json.dumps({"token": "tok1", "status": "downloading", "path": str(active_file), "pid": os.getpid()}),
+                encoding="utf-8",
+            )
+            (svc.downloads_state_dir / "tok2.json").write_text(
+                json.dumps({"token": "tok2", "status": "queued", "path": str(queued_file), "pid": os.getpid()}),
+                encoding="utf-8",
+            )
+            (svc.downloads_state_dir / "tok3.json").write_text(
+                json.dumps({"token": "tok3", "status": "completed", "path": str(done_file), "pid": None}),
+                encoding="utf-8",
+            )
+
+            orphans = svc.list_orphaned_media()
+            rel_paths = [o["rel_path"] for o in orphans]
+            self.assertEqual(rel_paths, ["severance/severance_s01e01.mkv"])
 
 
 if __name__ == "__main__":

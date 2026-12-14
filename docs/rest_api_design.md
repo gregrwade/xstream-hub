@@ -1,73 +1,91 @@
 # REST API Design (`xstream-util`)
 
-A RESTful JSON API wrapper around `XstreamService` and `StreamProvider`, sharing the exact same execution and logging layer as the CLI and server-rendered Flask UI.
+A JSON REST API built into `web.py` on top of `XstreamService` and `CatalogDB` (`catalog.db`), sharing the same execution, caching, and logging layer as the CLI and server-rendered Flask UI.
 
 ## Architecture Diagram
 
 ```mermaid
 flowchart LR
-    CLI["CLI (cli.py)"] --> SVC["XstreamService (service.py)\n+ common logging"]
+    CLI["CLI (cli.py)"] --> SVC["XstreamService (service.py)"]
     WEB["Web UI (web.py)"] --> SVC
-    REST["REST API (/api/v1/*)"] --> SVC
+    REST["REST API (/api/*)"] --> SVC
 
-    SVC --> AUTO["AutoCacheProvider ('auto')"]
-    AUTO -->|fresh hit| CACHE["LocalCacheProvider ('cache')"]
-    AUTO -->|miss / expired| XTREAM["XtreamClient ('xtream')"]
+    SVC --> DB["CatalogDB (catalog.db)\nSQLite WAL + FTS5 + Library"]
+    SVC -->|cache miss / background sync| XTREAM["XtreamClient (xtream.py)"]
+    SVC -->|episode guide| TVMAZE["TVMaze -> episode_guide_cache"]
     XTREAM --> SERVER["Xtream Server (player_api.php)"]
 ```
 
-## REST Endpoints (`/api/v1`)
+- **Flattened categories:** `category_id` stays strictly internal to `xtream.py`; all API inputs and responses use human-readable `category` names.
+- **Provider-independent Media Library:** `library_items` and `library_episodes` are keyed by canonical `(content_type, slug)`, completely independent of IPTV provider IDs.
 
-| HTTP Method & Path | Maps to (`XstreamService` / `StreamProvider`) | Query / Body Parameters | Response |
+---
+
+## Search & Facets Endpoints
+
+| HTTP Method & Path | Maps to (`XstreamService`) | Query Parameters | Response |
 | :--- | :--- | :--- | :--- |
-| `GET /api/v1/providers` | `list_providers()` | — | `200` JSON array of provider names |
-| `GET /api/v1/account` | `authenticate()` | `?provider=` | `200` Account & server info JSON |
-| `GET /api/v1/{type}/categories` | `get_categories(type, search)` | `type` (`live\|vod\|series`), `?search=` | `200` JSON array of `Category` (with `ALL` first) |
-| `GET /api/v1/{type}/shows` | `list_shows(type, category_id, search)` | `?category_id=`, `?search=` | `200` JSON array of `ShowItem` |
-| `GET /api/v1/{type}/shows/{id}` | `get_metadata(type, id)` | — | `200` `ShowMetadata` JSON (incl. `episodes`) |
-| `GET /api/v1/{type}/shows/{id}/links` | `get_stream_links(type, id, ...)` | `?season=`, `?episode=`, `?ext=` | `200` JSON array of `StreamLink` |
-| `GET /api/v1/{type}/shows/{id}/download-script` | `get_stream_links` + `render_wget_script` | `?season=`, `?episode=`, `?ext=` | `200` `text/x-shellscript` |
-| `POST /api/v1/{type}/cache` | `sync_cache(type, category_id, search)` | Optional JSON `{category_id, search}` | `200` Cache sync summary JSON |
+| `GET /api/search` | `search_catalog(...)` | `q`, `type` (`series\|movie\|all`), `category`, `cast`, `plot`, `director`, `genre`, `year`, `released_from`, `released_to`, `in_library` (`true\|false`), `limit` (`1..500`, default `50`), `offset` | `200` `{total, limit, offset, in_library, items}` |
+| `GET /api/facets` | `available_facets(...)` | `type` (`series\|movie\|all`), `in_library` (`true\|false`) | `200` `{type, in_library, fields}` |
+| `GET /api/facets/<field>` | `list_facets(...)` | `field` (`categories\|genres\|directors\|cast\|years`), `type`, `in_library`, `q`, `sort` (`count\|name`), `limit` (`1..1000`, default `100`), `offset` | `200` `{field, type, in_library, total, limit, offset, items: [{value, count}]}` |
+| `GET /api/library/episodes/search` | `search_library_episodes(...)` | `q` (min 2 chars), `limit` (`1..500`, default `50`), `offset` | `200` `{query, total, limit, offset, items}` |
 
-### Common Error Mapping
-- `NotFoundError` → `404 Not Found` (`{"error": "..."}`)
-- `AuthenticationError` → `401 Unauthorized` (`{"error": "..."}`)
+> [!NOTE]
+> For `/api/search`, when `q` is provided without narrower filters (`category`, `cast`, `plot`, `director`, `genre`, `year`, `released_from`, `released_to`) and `in_library=false`, `q` must be at least 2 characters (`400 Bad Request` otherwise).
+
+---
+
+## Show & Movie Detail Endpoints
+
+| HTTP Method & Path | Maps to (`XstreamService`) | Query Parameters | Response |
+| :--- | :--- | :--- | :--- |
+| `GET /api/shows/<id_or_slug>` | `get_show_details(id_or_slug)` | — | `200` Show metadata JSON (`id`, `slug`, `name`, `category`, `plot`, `cast`, `director`, `genre`, `release_date`, `rating`, `cover_url`, `in_library`, `seasons`, `season_count`, `episode_count`) |
+| `GET /api/shows/<id_or_slug>/episodes` | `get_show_episodes(id_or_slug, season)` | `?season=<int>` | `200` `{show, season, seasons, season_count, episode_count, episodes}` |
+| `GET /api/movies/<id_or_slug>` | `get_movie_details(id_or_slug)` | — | `200` Movie metadata JSON (`in_library` included) |
+
+---
+
+## Downloads Endpoints (`/api/v1/downloads`)
+
+| HTTP Method & Path | Maps to (`XstreamService`) | Query / Body Parameters | Response |
+| :--- | :--- | :--- | :--- |
+| `POST /api/v1/downloads` | `start_download(token, output)` | JSON `{"token": "<authorized_token>", "output": "<optional_slug_filename>"}` | `202` Download job JSON |
+| `GET /api/v1/downloads` | `list_downloads(status)` | `?status=` | `200` JSON array of download jobs |
+| `GET /api/v1/downloads/<token>` | `get_download(token)` | — | `200` Download job JSON |
+| `POST /api/v1/downloads/<token>/cancel` | `cancel_download(token)` | — | `200` Updated download job JSON |
+| `DELETE /api/v1/downloads/<token>` | `cancel_download(token)` | — | `200` Updated download job JSON |
+
+---
+
+## Error Mapping
+
 - `ValueError` / `ConfigError` → `400 Bad Request` (`{"error": "..."}`)
+- `AuthenticationError` → `401 Unauthorized` (`{"error": "..."}`)
+- `NotFoundError` → `404 Not Found` (`{"error": "..."}`)
 - `ProviderError` → `502 Bad Gateway` (`{"error": "..."}`)
 
-## Example Flow (`curl`)
+---
 
-1. **Find the `Sci-Fi` series category ID**:
-   ```bash
-   curl -s "http://127.0.0.1:5000/api/v1/series/categories?search=sci-fi"
-   ```
-   ```json
-   [{"id": "20", "name": "Sci-Fi", "content_type": "series", "parent_id": "0"}]
-   ```
+## Example Flows (`curl`)
 
-2. **List series in that category**:
+1. **Discover available facets and list top TV show genres:**
    ```bash
-   curl -s "http://127.0.0.1:5000/api/v1/series/shows?category_id=20&search=expanse"
-   ```
-   ```json
-   [{"id": "301", "name": "The Expanse", "content_type": "series", "category_id": "20"}]
+   curl -s "http://127.0.0.1:5000/api/facets?type=series"
+   curl -s "http://127.0.0.1:5000/api/facets/genres?type=series&limit=10"
    ```
 
-3. **Get Season 1 Episode 1 stream link**:
+2. **Composable search across all shows (or only your Media Library):**
    ```bash
-   curl -s "http://127.0.0.1:5000/api/v1/series/shows/301/links?season=1&episode=1"
+   curl -s "http://127.0.0.1:5000/api/search?type=series&genre=Sci-Fi&plot=conspiracy"
+   curl -s "http://127.0.0.1:5000/api/search?in_library=true&director=Steinberg"
    ```
-   ```json
-   [
-     {
-       "id": "30101",
-       "title": "S01E01 - Dulcinea",
-       "url": "http://vpn.auratrcx.xyz/series/2e3003cbd2/a171f7ca36d9/30101.mp4",
-       "content_type": "series",
-       "container_extension": "mp4",
-       "show_name": "The Expanse",
-       "season_num": 1,
-       "episode_num": 1
-     }
-   ]
+
+3. **Search episode titles across your bookmarked Media Library:**
+   ```bash
+   curl -s "http://127.0.0.1:5000/api/library/episodes/search?q=dulcinea"
+   ```
+
+4. **Fetch show details and Season 1 episodes by slug:**
+   ```bash
+   curl -s "http://127.0.0.1:5000/api/shows/the_expanse/episodes?season=1"
    ```

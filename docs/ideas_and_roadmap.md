@@ -1,18 +1,24 @@
-- separate config folder from downloads folder locations
-    - we need a dedicated location for the config file location
-- ensure media files are saved into subfolders for each show
-    - movies get their own folder for consistency as well    
-- create a docker sript that runs the flask server
-- deploy the app on my NAS
-- add ability to rebuild media indexes and metadata from found files
-    - also re-organize folder structure as needed
+- REST API test page
+- validate existing documentation validity
+- add show subscriptions per season to auto download
+- add a live stream preview
+- add a JS based client page that uses the API exclusively
+    - mobile friendly
+    - show all REST functionality
+- add notifications via whatsapp and/or gmail
+- add login/logout. what user accounts?
+- add a video player for recorded streams
+    - should work with MCP servers also
+- add knowledge about show ratings
+- add cache versioning (`schema_version` / `cache_version` on cached rows) so a startup background process can scan for out-of-date cache rows with missing fields (e.g., newly added ratings) and automatically upgrade/refresh them in the background
 
-IDEAS
-- can we skip using xStream to start our media library? 
-    - just use the show services for that?
+
+
 
 FUTURE AI
-- ai initiated work
+- investigate MCP servers and how to use them
+- ask AI questions about 
+- ai-agent work
     - list my shows
     - download a show    
 - find related shows by actor/genre

@@ -37,11 +37,18 @@ class ShowItem:
     id: str
     name: str
     content_type: ContentType
-    category_id: str | None = None
+    category: str | None = None
+    slug: str = ""
     stream_icon: str | None = None
     container_extension: str | None = None
     rating: str | None = None
     added: str | None = None
+    plot: str | None = None
+    cast: str | None = None
+    director: str | None = None
+    genre: str | None = None
+    release_date: str | None = None
+    tmdb_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -60,6 +67,7 @@ class Episode:
     container_extension: str | None = None
     duration: str | None = None
     plot: str | None = None
+    rating: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -106,7 +106,7 @@ class TestXtreamClient(unittest.TestCase):
         live_all = client.list_shows(ContentType.LIVE)
         self.assertEqual(len(live_all), 2)
 
-        live_filtered = client.list_shows(ContentType.LIVE, category_id="1")
+        live_filtered = client.list_shows(ContentType.LIVE, category="News")
         self.assertEqual([i.name for i in live_filtered], ["Local News HD"])
 
         live_search = client.list_shows(ContentType.LIVE, search="sports")

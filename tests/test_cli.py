@@ -94,7 +94,12 @@ class TestConfigAndCli(unittest.TestCase):
                 stderr=stderr,
             )
             self.assertEqual(code, 0)
-            self.assertTrue((cache_root / "svc_a" / "categories_vod.json").is_file())
+            from xstream_util.catalog_db import CatalogDB
+            from xstream_util.models import ContentType
+
+            db = CatalogDB(cache_root / "catalog.db")
+            self.assertTrue(db.get_categories("auto", ContentType.VOD))
+            self.assertFalse((cache_root / "svc_a" / "categories_vod.json").exists())
             self.assertFalse((cache_root / "svc_b" / "categories_vod.json").exists())
 
     def test_cli_commands_against_mock_server(self) -> None:
@@ -160,9 +165,12 @@ class TestConfigAndCli(unittest.TestCase):
                 code = main([*base_args, "categories", "--type", "vod"], stdout=stdout, stderr=stderr)
                 self.assertEqual(code, 0)
 
-                default_file = Path(tmp) / ".cache" / "categories_vod.json"
-                self.assertTrue(default_file.is_file())
-                cached_cats = json.loads(default_file.read_text(encoding="utf-8"))
+                from xstream_util.catalog_db import CatalogDB
+                from xstream_util.models import ContentType
+
+                db_default = CatalogDB(Path(tmp) / ".cache" / "catalog.db")
+                self.assertTrue(db_default.db_path.is_file())
+                cached_cats = db_default.get_categories("auto", ContentType.VOD)
                 self.assertEqual(cached_cats[0]["name"], "Action")
             finally:
                 os.chdir(prev_cwd)
@@ -175,10 +183,10 @@ class TestConfigAndCli(unittest.TestCase):
                 stderr=stderr,
             )
             self.assertEqual(code, 0)
-            list_file = custom_dir / "list_series.json"
-            self.assertTrue(list_file.is_file())
-            cached_list = json.loads(list_file.read_text(encoding="utf-8"))
-            self.assertTrue(any(item["id"] == "301" for item in cached_list))
+            db_custom = CatalogDB(custom_dir / "catalog.db")
+            self.assertTrue(db_custom.db_path.is_file())
+            cached_list = db_custom.get_catalog_items(content_type=ContentType.SERIES, provider="auto")
+            self.assertTrue(any(item.id == "301" for item in cached_list))
 
             code = main(
                 [*base_args, "--cache-dir", str(custom_dir), "metadata", "--type", "series", "--id", "301"],
@@ -186,10 +194,9 @@ class TestConfigAndCli(unittest.TestCase):
                 stderr=stderr,
             )
             self.assertEqual(code, 0)
-            meta_file = custom_dir / "metadata_series_301.json"
-            self.assertTrue(meta_file.is_file())
-            cached_meta = json.loads(meta_file.read_text(encoding="utf-8"))
-            self.assertEqual(cached_meta["name"], "The Expanse")
+            cached_meta = db_custom.get_cached_metadata("auto", ContentType.SERIES, "301")
+            self.assertIsNotNone(cached_meta)
+            self.assertEqual(cached_meta.name, "The Expanse")
 
     def test_download_filename_formatting(self) -> None:
         series_link = StreamLink(
@@ -403,13 +410,13 @@ class TestConfigAndCli(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(cat_out.getvalue().strip(), "1")
 
-            # 2. Pipe category ID into list --category-id -
+            # 2. Pipe category name into list --category -
             list_out = io.StringIO()
             code = main(
-                [*base_args, "list", "--type", "live", "--category-id", "-"],
+                [*base_args, "list", "--type", "live", "--category", "-"],
                 stdout=list_out,
                 stderr=err,
-                stdin=io.StringIO(cat_out.getvalue()),
+                stdin=io.StringIO("News\n"),
             )
             self.assertEqual(code, 0)
             self.assertIn("Local News HD", list_out.getvalue())
@@ -418,10 +425,10 @@ class TestConfigAndCli(unittest.TestCase):
             # 3. Also accepts tab-separated category output without --id-only
             list_out2 = io.StringIO()
             code = main(
-                [*base_args, "list", "--type", "live", "--category-id", "-"],
+                [*base_args, "list", "--type", "live", "--category", "-"],
                 stdout=list_out2,
                 stderr=err,
-                stdin=io.StringIO("1\tNews\n"),
+                stdin=io.StringIO("News\t1\n"),
             )
             self.assertEqual(code, 0)
             self.assertIn("Local News HD", list_out2.getvalue())
@@ -445,7 +452,7 @@ class TestConfigAndCli(unittest.TestCase):
                 stdin=io.StringIO("1\tNews\n2\tSports\n"),
             )
             self.assertEqual(code, 1)
-            self.assertIn("Expected exactly 1 category ID from stdin, got 2", stdin_err.getvalue())
+            self.assertIn("Expected exactly 1 category from stdin, got 2", stdin_err.getvalue())
 
             # 6. Pipe show ID into metadata --id -
             meta_out = io.StringIO()
@@ -466,8 +473,8 @@ class TestConfigAndCli(unittest.TestCase):
                 stderr=err,
             )
             self.assertEqual(code, 0)
-            self.assertIn("101\tlocal_news\tLocal News HD (cat:1 - News)", all_out.getvalue())
-            self.assertIn("102\tsports_1\tSports 1 (cat:2)", all_out.getvalue())
+            self.assertIn("101\tlocal_news\tLocal News HD (News)", all_out.getvalue())
+            self.assertIn("102\tsports_1\tSports 1\n", all_out.getvalue())
 
             all_json_out = io.StringIO()
             code = main(

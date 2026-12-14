@@ -117,8 +117,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Content type",
     )
     list_parser.add_argument(
+        "--category",
         "--category-id",
-        help="Filter by category ID (use '-' to read from stdin)",
+        dest="category",
+        help="Filter by category name (use '-' to read from stdin)",
     )
     list_parser.add_argument("--search", help="Case-insensitive substring filter on title")
     list_parser.add_argument(
@@ -161,7 +163,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[t.value for t in ContentType],
         help="Content type",
     )
-    cache_parser.add_argument("--category-id", help="Filter by category ID")
+    cache_parser.add_argument(
+        "--category",
+        "--category-id",
+        dest="category",
+        help="Filter by category name",
+    )
     cache_parser.add_argument("--search", help="Case-insensitive substring filter on title")
 
     serve_parser = subparsers.add_parser(
@@ -246,24 +253,14 @@ def _load_category_names(service: XstreamService, content_type: ContentType) -> 
 def _format_shows(
     items: list[ShowItem],
     out: TextIO,
-    category_names: dict[str, str] | None = None,
 ) -> None:
     if not items:
         print("No items found.", file=out)
         return
-    names = category_names or {}
     for item in items:
         slug = canonical_slug(item.name)
         ext = f" [{item.container_extension}]" if item.container_extension else ""
-        if item.category_id:
-            cat_name = names.get(item.category_id)
-            cat = (
-                f" (cat:{item.category_id} - {cat_name})"
-                if cat_name
-                else f" (cat:{item.category_id})"
-            )
-        else:
-            cat = ""
+        cat = f" ({item.category})" if item.category else ""
         print(f"{item.id}\t{slug}\t{item.name}{ext}{cat}", file=out)
 
 
@@ -473,9 +470,7 @@ def main(
             return 0
 
         if args.command == "library-show":
-            from .library import get_bookmark
-
-            bm = get_bookmark(service.library_dir, args.slug)
+            bm = service.get_library_bookmark(args.slug)
             if bm.get("content_type") == ContentType.VOD.value:
                 data = service.get_library_vod(args.slug)
                 if args.json:
@@ -514,10 +509,10 @@ def main(
             else:
                 _format_categories(categories, out)
         elif args.command == "list":
-            category_id = _resolve_id_or_stdin(args.category_id, inp, "category ID")
+            category = _resolve_id_or_stdin(args.category, inp, "category")
             items = service.list_shows(
                 content_type,
-                category_id=category_id,
+                category=category,
                 search=args.search,
             )
             if args.id_only:
@@ -528,8 +523,7 @@ def main(
                     out,
                 )
             else:
-                category_names = _load_category_names(service, content_type)
-                _format_shows(items, out, category_names=category_names)
+                _format_shows(items, out)
         elif args.command == "metadata":
             item_id = _resolve_id_or_stdin(args.id, inp, "item ID") or args.id
             meta = service.get_metadata(content_type, item_id)
@@ -538,10 +532,10 @@ def main(
             else:
                 _format_metadata(meta, out)
         elif args.command == "cache":
-            category_id = _resolve_id_or_stdin(args.category_id, inp, "category ID")
+            category = _resolve_id_or_stdin(args.category, inp, "category")
             summary = service.sync_cache(
                 content_type,
-                category_id=category_id,
+                category=category,
                 search=args.search,
             )
             if args.json:
@@ -611,14 +605,9 @@ def main(
                             render_wget_script(all_links, user_agent=service.config.user_agent)
                         )
                     else:
-                        category_names = _load_category_names(service, content_type)
                         print(f"=== Service: {service_label} ===", file=out)
                         for item, entry in zip(items, grouped):
-                            cat_label = (
-                                f" (cat:{item.category_id} - {category_names[item.category_id]})"
-                                if item.category_id and item.category_id in category_names
-                                else (f" (cat:{item.category_id})" if item.category_id else "")
-                            )
+                            cat_label = f" ({item.category})" if item.category else ""
                             print(f"[{service_label}] {item.id}\t{item.name}{cat_label}", file=out)
                             for lnk_dict in entry["links"]:
                                 print(

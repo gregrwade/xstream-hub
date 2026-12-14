@@ -48,11 +48,11 @@ class SpyRemoteProvider(StreamProvider):
     def list_shows(
         self,
         content_type: ContentType,
-        category_id: str | None = None,
+        category: str | None = None,
         search: str | None = None,
     ) -> list[ShowItem]:
         self.calls.append(f"list:{content_type.value}:v{self.version}")
-        return [ShowItem(id="301", name=f"Show v{self.version}", content_type=content_type)]
+        return [ShowItem(id="301", name=f"Show v{self.version}", content_type=content_type, category=category)]
 
     def get_metadata(self, content_type: ContentType, item_id: str) -> ShowMetadata:
         self.calls.append(f"metadata:{content_type.value}:{item_id}:v{self.version}")
@@ -178,7 +178,12 @@ class TestAutoCacheProvider(unittest.TestCase):
                 )
                 self.assertEqual(code, 0)
                 self.assertEqual(json_loads_name(stdout.getvalue()), "Action")
-                self.assertTrue((Path(tmp) / "categories_vod.json").is_file())
+                from xstream_util.catalog_db import CatalogDB
+
+                db = CatalogDB(Path(tmp) / "catalog.db")
+                cats = db.get_categories("auto", ContentType.VOD)
+                self.assertTrue(any(c["name"] == "Action" for c in cats))
+                self.assertFalse((Path(tmp) / "categories_vod.json").exists())
 
     def test_stale_while_revalidate_returns_stale_and_refreshes_in_background(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -219,10 +224,10 @@ class TestAutoCacheProvider(unittest.TestCase):
             spy = SpyRemoteProvider()
             (Path(tmp) / "list_series.json").write_text("[]\n", encoding="utf-8")
             auto = AutoCacheProvider(cache_dir=tmp, remote_provider=spy, max_age=3600)
-            items = auto.list_shows(ContentType.SERIES, category_id="848")
+            items = auto.list_shows(ContentType.SERIES, category="Sci-Fi")
             self.assertEqual(len(items), 1)
             self.assertEqual(items[0].id, "301")
-            self.assertTrue((Path(tmp) / "list_series_cat_848.json").is_file())
+            self.assertTrue((Path(tmp) / "list_series_cat_Sci-Fi.json").is_file())
 
 
 def json_loads_name(raw: str) -> str:

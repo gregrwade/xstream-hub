@@ -112,7 +112,7 @@ class LocalCacheProvider(StreamProvider):
     def list_shows(
         self,
         content_type: ContentType,
-        category_id: str | None = None,
+        category: str | None = None,
         search: str | None = None,
         max_age: float | None = None,
     ) -> list[ShowItem]:
@@ -120,12 +120,12 @@ class LocalCacheProvider(StreamProvider):
         data: Any = None
         if (self.cache_dir / full_file).is_file():
             candidate = self._read_json(full_file, max_age=max_age)
-            if isinstance(candidate, list) and (candidate or (category_id is None and search is None)):
+            if isinstance(candidate, list) and (candidate or (category is None and search is None)):
                 data = candidate
         if data is None:
             fallback_file = cache_filename_list(
                 content_type,
-                category_id=category_id,
+                category=category,
                 search=search,
             )
             data = self._read_json(fallback_file, max_age=max_age)
@@ -133,12 +133,13 @@ class LocalCacheProvider(StreamProvider):
         if not isinstance(data, list):
             raise ProviderError("Cached list file must contain a JSON array")
 
+        cat_target = category.strip().casefold() if category else None
         items: list[ShowItem] = []
         for entry in data:
             if not isinstance(entry, dict):
                 continue
-            item_cat = entry.get("category_id")
-            if category_id and str(item_cat or "") != str(category_id):
+            item_cat = entry.get("category")
+            if cat_target and (not item_cat or str(item_cat).strip().casefold() != cat_target):
                 continue
             name = str(entry.get("name", ""))
             if search and search.lower() not in name.lower():
@@ -148,11 +149,18 @@ class LocalCacheProvider(StreamProvider):
                     id=str(entry.get("id", "")),
                     name=name,
                     content_type=ContentType(entry.get("content_type", content_type.value)),
-                    category_id=item_cat,
+                    category=item_cat,
+                    slug=str(entry.get("slug") or ""),
                     stream_icon=entry.get("stream_icon"),
                     container_extension=entry.get("container_extension"),
                     rating=entry.get("rating"),
                     added=entry.get("added"),
+                    plot=entry.get("plot"),
+                    cast=entry.get("cast"),
+                    director=entry.get("director"),
+                    genre=entry.get("genre"),
+                    release_date=entry.get("release_date"),
+                    tmdb_id=entry.get("tmdb_id"),
                 )
             )
         return items

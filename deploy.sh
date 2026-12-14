@@ -23,6 +23,7 @@ NEXT_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
 
 echo "Building ${IMAGE}:${NEXT_VERSION} and ${IMAGE}:latest ..."
 docker build \
+  --build-arg "APP_VERSION=${NEXT_VERSION}" \
   -t "${IMAGE}:${NEXT_VERSION}" \
   -t "${IMAGE}:latest" \
   .

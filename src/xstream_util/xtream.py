@@ -10,6 +10,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from .library import canonical_slug
 from .models import (
     Category,
     ContentType,
@@ -156,11 +157,18 @@ class XtreamClient(StreamProvider):
     def list_shows(
         self,
         content_type: ContentType,
-        category_id: str | None = None,
+        category: str | None = None,
         search: str | None = None,
     ) -> list[ShowItem]:
         action = _LIST_ACTIONS[content_type]
-        params = {"category_id": category_id} if category_id else {}
+        cat_map = {c.id: c.name for c in self.get_categories(content_type)}
+        params: dict[str, Any] = {}
+        if category:
+            matched_ids = [
+                cid for cid, cname in cat_map.items() if cname.casefold() == category.strip().casefold()
+            ]
+            if len(matched_ids) == 1:
+                params["category_id"] = matched_ids[0]
         data = self._request_json(action, **params)
         if not isinstance(data, list):
             raise ProviderError(
@@ -171,9 +179,16 @@ class XtreamClient(StreamProvider):
         id_key = "series_id" if content_type == ContentType.SERIES else "stream_id"
         icon_key = "cover" if content_type == ContentType.SERIES else "stream_icon"
         added_key = "last_modified" if content_type == ContentType.SERIES else "added"
+        cat_target = category.strip().casefold() if category else None
 
         for entry in data:
             if not isinstance(entry, dict):
+                continue
+            raw_cat_id = _opt_str(entry.get("category_id"))
+            if not raw_cat_id and isinstance(entry.get("category_ids"), list) and entry["category_ids"]:
+                raw_cat_id = _opt_str(entry["category_ids"][0])
+            cat_name = cat_map.get(raw_cat_id) if raw_cat_id else None
+            if cat_target and (not cat_name or cat_name.casefold() != cat_target):
                 continue
             name = str(entry.get("name", ""))
             if search and search.lower() not in name.lower():
@@ -183,11 +198,18 @@ class XtreamClient(StreamProvider):
                     id=str(entry.get(id_key, "")),
                     name=name,
                     content_type=content_type,
-                    category_id=_opt_str(entry.get("category_id")),
+                    category=cat_name,
+                    slug=canonical_slug(name),
                     stream_icon=_opt_str(entry.get(icon_key)),
                     container_extension=_opt_str(entry.get("container_extension")),
                     rating=_opt_str(entry.get("rating")),
                     added=_opt_str(entry.get(added_key)),
+                    plot=_opt_str(entry.get("plot")),
+                    cast=_opt_str(entry.get("cast")),
+                    director=_opt_str(entry.get("director")),
+                    genre=_opt_str(entry.get("genre")),
+                    release_date=_opt_str(entry.get("releaseDate") or entry.get("release_date")),
+                    tmdb_id=_opt_str(entry.get("tmdb")),
                 )
             )
         return items

@@ -40,10 +40,10 @@ class StreamProvider(ABC):
     def list_shows(
         self,
         content_type: ContentType,
-        category_id: str | None = None,
+        category: str | None = None,
         search: str | None = None,
     ) -> list[ShowItem]:
-        """Return shows/channels, optionally filtered by category or search query."""
+        """Return shows/channels, optionally filtered by category name or search query."""
 
     @abstractmethod
     def get_metadata(self, content_type: ContentType, item_id: str) -> ShowMetadata:

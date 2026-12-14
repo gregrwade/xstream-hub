@@ -1,10 +1,13 @@
 FROM ubuntu:24.04
 
+ARG APP_VERSION=dev
+
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH" \
     XTREAM_DATA_DIR=/data \
-    XTREAM_DOWNLOADS_DIR=/downloads
+    XTREAM_DOWNLOADS_DIR=/downloads \
+    XSTREAM_VERSION=${APP_VERSION}
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \

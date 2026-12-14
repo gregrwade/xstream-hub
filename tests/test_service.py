@@ -37,14 +37,14 @@ class TestXstreamServiceAndWeb(unittest.TestCase):
                     cats = service.get_categories(ContentType.SERIES)
                     self.assertEqual(cats[0].id, "all")
                     self.assertEqual(cats[0].name, "ALL")
-                    shows = service.list_shows(ContentType.SERIES, category_id=cats[1].id)
+                    shows = service.list_shows(ContentType.SERIES, category=cats[1].name)
                     meta = service.get_metadata(ContentType.SERIES, shows[0].id)
                     links = service.get_stream_links(ContentType.SERIES, meta.id, season=1, episode=1)
 
                 self.assertEqual(len(links), 1)
                 joined = "\n".join(cm.output)
                 self.assertIn("[auto] get_categories type=series", joined)
-                self.assertIn("[auto] list_shows type=series category_id='20'", joined)
+                self.assertIn(f"[auto] list_shows type=series category={cats[1].name!r}", joined)
                 self.assertIn("[auto] get_metadata type=series id=301", joined)
                 self.assertIn("[auto] get_stream_links type=series id=301", joined)
 
@@ -63,16 +63,16 @@ class TestXstreamServiceAndWeb(unittest.TestCase):
                     Category(id="563", name="|AR| Foreign", content_type=content_type),
                 ]
 
-            def list_shows(self, content_type: ContentType, category_id=None, search=None) -> list[ShowItem]:
+            def list_shows(self, content_type: ContentType, category=None, search=None) -> list[ShowItem]:
                 return [
-                    ShowItem(id="44545", name="EN - The Expanse 4K (2015)", content_type=content_type, category_id="1714"),
-                    ShowItem(id="50001", name="D+ - Andor", content_type=content_type, category_id="1800"),
-                    ShowItem(id="50002", name="Star Trek: Strange New Worlds", content_type=content_type, category_id="1714"),
-                    ShowItem(id="43276", name="4K - The Expanse (2015)", content_type=content_type, category_id="2136"),
-                    ShowItem(id="2921", name="FR - The Expanse", content_type=content_type, category_id="2136"),
-                    ShowItem(id="30393", name="ES - The Expanse", content_type=content_type, category_id="1674"),
-                    ShowItem(id="33921", name="LAT - The Expanse", content_type=content_type, category_id="836"),
-                    ShowItem(id="14653", name="AR - The Expanse", content_type=content_type, category_id="563"),
+                    ShowItem(id="44545", name="EN - The Expanse 4K (2015)", content_type=content_type, category="|EN| 4K SERIES"),
+                    ShowItem(id="50001", name="D+ - Andor", content_type=content_type, category="D+ - Originals"),
+                    ShowItem(id="50002", name="Star Trek: Strange New Worlds", content_type=content_type, category="|EN| 4K SERIES"),
+                    ShowItem(id="43276", name="4K - The Expanse (2015)", content_type=content_type, category="|FR| Series"),
+                    ShowItem(id="2921", name="FR - The Expanse", content_type=content_type, category="|FR| Series"),
+                    ShowItem(id="30393", name="ES - The Expanse", content_type=content_type, category="|ES| Series"),
+                    ShowItem(id="33921", name="LAT - The Expanse", content_type=content_type, category="|LA| Series"),
+                    ShowItem(id="14653", name="AR - The Expanse", content_type=content_type, category="|AR| Foreign"),
                 ]
 
             def get_metadata(self, content_type: ContentType, item_id: str) -> ShowMetadata:
@@ -147,7 +147,7 @@ class TestXstreamServiceAndWeb(unittest.TestCase):
                     self.assertEqual(res_cats.status_code, 200)
                     self.assertIn(b"Sci-Fi", res_cats.data)
 
-                    res_list = client.get("/browse/series/20")
+                    res_list = client.get("/browse/series/Sci-Fi")
                     self.assertEqual(res_list.status_code, 200)
                     self.assertIn(b"The Expanse", res_list.data)
 
@@ -161,9 +161,14 @@ class TestXstreamServiceAndWeb(unittest.TestCase):
 
                 joined = "\n".join(cm.output)
                 self.assertIn("[auto] get_categories type=series", joined)
-                self.assertIn("[auto] list_shows type=series category_id='20'", joined)
+                self.assertIn("[auto] list_shows type=series category='Sci-Fi'", joined)
                 self.assertIn("[auto] get_metadata type=series id=301", joined)
                 self.assertIn("[auto] get_stream_links type=series id=301", joined)
+                log_file = Path(tmp) / "xstream.log"
+                self.assertTrue(log_file.is_file())
+                log_text = log_file.read_text(encoding="utf-8")
+                self.assertIn("Startup config:", log_text)
+                self.assertIn("--> GET /iptv", log_text)
 
                 # Orphan preview, unparseable orphan hiding Add to Library, and staying on '/'
                 dl_root = Path(cfg.downloads_dir)
@@ -260,16 +265,16 @@ class TestXstreamServiceAndWeb(unittest.TestCase):
                     Category(id="563", name="|AR| Foreign", content_type=content_type),
                 ]
 
-            def list_shows(self, content_type: ContentType, category_id=None, search=None) -> list[ShowItem]:
+            def list_shows(self, content_type: ContentType, category=None, search=None) -> list[ShowItem]:
                 return [
-                    ShowItem(id="44545", name="EN - The Expanse 4K (2015)", content_type=content_type, category_id="1714"),
-                    ShowItem(id="50001", name="D+ - Andor", content_type=content_type, category_id="1800"),
-                    ShowItem(id="50002", name="Star Trek: Strange New Worlds", content_type=content_type, category_id="1714"),
-                    ShowItem(id="43276", name="4K - The Expanse (2015)", content_type=content_type, category_id="2136"),
-                    ShowItem(id="2921", name="FR - The Expanse", content_type=content_type, category_id="2136"),
-                    ShowItem(id="30393", name="ES - The Expanse", content_type=content_type, category_id="1674"),
-                    ShowItem(id="33921", name="LAT - The Expanse", content_type=content_type, category_id="836"),
-                    ShowItem(id="14653", name="AR - The Expanse", content_type=content_type, category_id="563"),
+                    ShowItem(id="44545", name="EN - The Expanse 4K (2015)", content_type=content_type, category="|EN| 4K SERIES"),
+                    ShowItem(id="50001", name="D+ - Andor", content_type=content_type, category="D+ - Originals"),
+                    ShowItem(id="50002", name="Star Trek: Strange New Worlds", content_type=content_type, category="|EN| 4K SERIES"),
+                    ShowItem(id="43276", name="4K - The Expanse (2015)", content_type=content_type, category="|FR| Series"),
+                    ShowItem(id="2921", name="FR - The Expanse", content_type=content_type, category="|FR| Series"),
+                    ShowItem(id="30393", name="ES - The Expanse", content_type=content_type, category="|ES| Series"),
+                    ShowItem(id="33921", name="LAT - The Expanse", content_type=content_type, category="|LA| Series"),
+                    ShowItem(id="14653", name="AR - The Expanse", content_type=content_type, category="|AR| Foreign"),
                 ]
 
             def get_metadata(self, content_type: ContentType, item_id: str) -> ShowMetadata:
@@ -305,6 +310,85 @@ class TestXstreamServiceAndWeb(unittest.TestCase):
                 provider=MultiLangProvider(),
             )
             self.assertEqual(len(svc_all.list_shows(ContentType.SERIES)), 8)
+
+    def test_search_facets_and_library_episode_api(self) -> None:
+        from xstream_util.web import create_app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with MockXtreamServer() as server:
+                cfg = ConnectionConfig(
+                    provider="auto",
+                    url=server.url,
+                    username="testuser",
+                    password="testpass",
+                )
+                svc = XstreamService(config=cfg, cache_dir=tmp)
+                svc.bookmark_item(ContentType.SERIES, "301")
+
+                app = create_app(svc)
+                client = app.test_client()
+
+                # 1-char q without narrower filters is rejected
+                bad = client.get("/api/search?q=e")
+                self.assertEqual(bad.status_code, 400)
+
+                res_search = client.get("/api/search?type=series&q=expanse")
+                self.assertEqual(res_search.status_code, 200)
+                payload = res_search.get_json()
+                self.assertEqual(payload["total"], 1)
+                self.assertEqual(payload["items"][0]["slug"], "the_expanse")
+                self.assertTrue(payload["items"][0]["in_library"])
+
+                res_facets = client.get("/api/facets/categories?type=series")
+                self.assertEqual(res_facets.status_code, 200)
+                self.assertEqual(res_facets.get_json()["items"][0]["value"], "Sci-Fi")
+
+                res_avail = client.get("/api/facets?type=series")
+                self.assertEqual(res_avail.status_code, 200)
+                self.assertIn("categories", res_avail.get_json()["fields"])
+
+                res_ep = client.get("/api/library/episodes/search?q=dulcinea")
+                self.assertEqual(res_ep.status_code, 200)
+                self.assertEqual(res_ep.get_json()["total"], 1)
+
+                res_show_details = client.get("/api/shows/the_expanse")
+                self.assertEqual(res_show_details.status_code, 200)
+                details_json = res_show_details.get_json()
+                self.assertEqual(details_json["seasons"], [1, 2])
+                self.assertEqual(details_json["season_count"], 2)
+                self.assertEqual(details_json["episode_count"], 3)
+
+                res_show = client.get("/api/shows/the_expanse/episodes")
+                self.assertEqual(res_show.status_code, 200)
+                ep_json = res_show.get_json()
+                self.assertEqual(ep_json["seasons"], [1, 2])
+                self.assertEqual(ep_json["season_count"], 2)
+                self.assertEqual(ep_json["episode_count"], 3)
+                self.assertEqual(len(ep_json["episodes"]), 3)
+
+                # Library-only show with no IPTV catalog match falls back to library_episodes / episode_guide_cache
+                svc.catalog_db.upsert_library_item(
+                    content_type=ContentType.SERIES,
+                    slug="black_sails",
+                    name="Black Sails",
+                )
+                svc.catalog_db.replace_library_episodes(
+                    "black_sails",
+                    [
+                        {"season_num": 1, "episode_num": 1, "title": "I."},
+                        {"season_num": 4, "episode_num": 10, "title": "XXXVIII."},
+                    ],
+                )
+                res_lib_show = client.get("/api/shows/black_sails")
+                self.assertEqual(res_lib_show.status_code, 200)
+                self.assertEqual(res_lib_show.get_json()["seasons"], [1, 4])
+                self.assertEqual(res_lib_show.get_json()["season_count"], 2)
+                self.assertEqual(res_lib_show.get_json()["episode_count"], 2)
+
+                res_lib_eps = client.get("/api/shows/black_sails/episodes?season=4")
+                self.assertEqual(res_lib_eps.status_code, 200)
+                self.assertEqual(res_lib_eps.get_json()["episode_count"], 1)
+                self.assertEqual(res_lib_eps.get_json()["episodes"][0]["title"], "XXXVIII.")
 
 
 if __name__ == "__main__":

@@ -34,6 +34,8 @@ class TestLocalCacheProvider(unittest.TestCase):
             # 1. Populate cache from mock Xtream server
             with MockXtreamServer() as server:
                 populate_args = [
+                    "--provider",
+                    "xtream",
                     "--url",
                     server.url,
                     "--username",
