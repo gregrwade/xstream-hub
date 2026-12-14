@@ -434,13 +434,103 @@ def create_app(service: XstreamService | None = None) -> Any:
             raise NotFoundError(f"Media file not found: {rel_path!r}")
         return target
 
+    def _stream_via_ffmpeg(cmd: list[str]) -> Response:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=0,
+        )
+
+        def _generate() -> Any:
+            try:
+                assert proc.stdout is not None
+                while True:
+                    chunk = proc.stdout.read(65536)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+
+        return Response(_generate(), mimetype="video/mp4")
+
+    def _stream_live_token(token: str) -> Response:
+        target = svc.resolve_stream_target(token)
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if not ffmpeg_bin:
+            raise ProviderError("ffmpeg is required for live stream preview")
+        cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "error"]
+        if target.get("user_agent"):
+            cmd.extend(["-user_agent", str(target["user_agent"])])
+        cmd.extend(
+            [
+                "-i",
+                target["url"],
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-ac",
+                "2",
+                "-f",
+                "mp4",
+                "-movflags",
+                "frag_keyframe+empty_moov+default_base_moof",
+                "pipe:1",
+            ]
+        )
+        return _stream_via_ffmpeg(cmd)
+
     @app.get("/preview")
     def preview_media() -> str:
-        rel_path = (request.args.get("path") or "").strip()
-        target = _resolve_media_file(rel_path)
+        token = (request.args.get("token") or "").strip()
         next_url = (request.args.get("next") or "/").strip()
         if not next_url.startswith("/"):
             next_url = "/"
+
+        if token:
+            target = svc.resolve_stream_target(token)
+            body = """
+            <h1>Live Preview</h1>
+            <p class="meta">Stream token: <code>{{ token }}</code>{% if item_id %} &middot; Channel ID: <code>{{ item_id }}</code>{% endif %}</p>
+            <div class="card">
+              <video controls autoplay style="width:100%;max-height:75vh;background:#000;border-radius:6px;">
+                <source src="/api/streams/{{ token | urlencode }}" type="video/mp4">
+                Your browser does not support HTML5 video playback.
+              </video>
+              <p class="meta" style="margin-top:0.5rem;">
+                Proxying live stream as fragmented MP4 via <code>ffmpeg</code> (credentials stay server-side).
+              </p>
+              <p style="margin-bottom:0;"><a class="btn" href="{{ next_url }}">Back</a></p>
+            </div>
+            """
+            return _render_page(
+                render_template_string,
+                title="Live Preview",
+                provider_name=svc.provider_name,
+                breadcrumbs=[("Live", "/browse/live"), ("Preview", None)],
+                body_template=body,
+                token=token,
+                item_id=target.get("item_id"),
+                next_url=next_url,
+            )
+
+        rel_path = (request.args.get("path") or "").strip()
+        target = _resolve_media_file(rel_path)
         transcode_param = request.args.get("transcode")
         ext = target.suffix.lower()
         will_transcode = bool(
@@ -448,7 +538,6 @@ def create_app(service: XstreamService | None = None) -> Any:
             and transcode_param != "0"
             and (transcode_param == "1" or ext in (".mkv", ".avi", ".mov", ".ts"))
         )
-        stream_qs = f"path={rel_path}"
         if transcode_param in ("0", "1"):
             stream_qs_suffix = transcode_param
         else:
@@ -488,6 +577,11 @@ def create_app(service: XstreamService | None = None) -> Any:
             transcode_param=stream_qs_suffix,
         )
 
+    @app.get("/live/stream")
+    def stream_live_by_query() -> Response:
+        token = (request.args.get("token") or "").strip()
+        return _stream_live_token(token)
+
     @app.get("/media/stream")
     def stream_media_file() -> Any:
         rel_path = (request.args.get("path") or "").strip()
@@ -526,32 +620,7 @@ def create_app(service: XstreamService | None = None) -> Any:
                 "frag_keyframe+empty_moov+default_base_moof",
                 "pipe:1",
             ]
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                bufsize=0,
-            )
-
-            def _generate() -> Any:
-                try:
-                    assert proc.stdout is not None
-                    while True:
-                        chunk = proc.stdout.read(65536)
-                        if not chunk:
-                            break
-                        yield chunk
-                finally:
-                    if proc.stdout is not None:
-                        proc.stdout.close()
-                    if proc.poll() is None:
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=2)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
-
-            return Response(_generate(), mimetype="video/mp4")
+            return _stream_via_ffmpeg(cmd)
 
         if ext == ".mkv":
             mime = "video/x-matroska"
@@ -823,10 +892,14 @@ def create_app(service: XstreamService | None = None) -> Any:
             <span>{{ link.title }} &middot; <code>{{ link_slug }}</code></span>
             <span style="display:flex;align-items:center;gap:0.5rem;">
               <code>{{ link_token }}</code>
+              {% if ct.value == 'live' %}
+              <a class="btn" href="/preview?token={{ link_token | urlencode }}&amp;next={{ ('/item/live/' + meta.id) | urlencode }}">Watch Live</a>
+              {% else %}
               <form method="post" action="/downloads/start" style="margin:0;">
                 <input type="hidden" name="token" value="{{ link_token }}">
                 <button type="submit">Download</button>
               </form>
+              {% endif %}
             </span>
           </li>
           {% endfor %}
@@ -1112,6 +1185,14 @@ def create_app(service: XstreamService | None = None) -> Any:
     @app.get("/api/movies/<id_or_slug>")
     def api_movie_details(id_or_slug: str) -> Any:
         return jsonify(svc.get_movie_details(id_or_slug))
+
+    @app.get("/api/live/<item_id>")
+    def api_live_details(item_id: str) -> Any:
+        return jsonify(svc.get_live_stream_details(item_id))
+
+    @app.get("/api/streams/<token>")
+    def api_stream_by_token(token: str) -> Response:
+        return _stream_live_token(token)
 
     @app.get("/api-test")
     def api_test_page() -> str:

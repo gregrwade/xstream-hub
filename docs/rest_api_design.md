@@ -42,6 +42,8 @@ flowchart LR
 | `GET /api/shows/<id_or_slug>` | `get_show_details(id_or_slug)` | — | `200` Show metadata JSON (`id`, `slug`, `name`, `category`, `plot`, `cast`, `director`, `genre`, `release_date`, `rating`, `cover_url`, `in_library`, `seasons`, `season_count`, `episode_count`) |
 | `GET /api/shows/<id_or_slug>/episodes` | `get_show_episodes(id_or_slug, season)` | `?season=<int>` | `200` `{show, season, seasons, season_count, episode_count, episodes}` |
 | `GET /api/movies/<id_or_slug>` | `get_movie_details(id_or_slug)` | — | `200` Movie metadata JSON (`in_library` included) |
+| `GET /api/live/<item_id>` | `get_live_stream_details(item_id)` | — | `200` `{id, name, content_type, cover_url, streams: [{title, token, stream_url, preview_url}]}` |
+| `GET /api/streams/<token>` | `resolve_stream_target(token)` | — | `200` Fragmented MP4 (`video/mp4`) proxied via `ffmpeg` (credentials kept server-side) |
 
 ---
 
@@ -54,6 +56,9 @@ flowchart LR
 | `GET /api/v1/downloads/<token>` | `get_download(token)` | — | `200` Download job JSON |
 | `POST /api/v1/downloads/<token>/cancel` | `cancel_download(token)` | — | `200` Updated download job JSON |
 | `DELETE /api/v1/downloads/<token>` | `cancel_download(token)` | — | `200` Updated download job JSON |
+
+> [!TIP]
+> A minimal browser sanity-test page is also available at `GET /api-test` for exercising these endpoints interactively.
 
 ---
 

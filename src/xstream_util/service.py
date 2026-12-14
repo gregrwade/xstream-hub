@@ -471,6 +471,43 @@ class XstreamService:
             item_id=item_id,
         )
 
+    def resolve_stream_target(self, token: str) -> dict[str, Any]:
+        """Resolve an authorized link token to its upstream URL and user-agent."""
+        tok = (token or "").strip()
+        if not tok:
+            raise ValueError("Missing stream token")
+        entry = resolve_authorized_link(self.link_registry_path, tok)
+        return {
+            "token": tok,
+            "url": str(entry["url"]),
+            "content_type": entry.get("content_type"),
+            "item_id": entry.get("item_id"),
+            "slug_filename": entry.get("slug_filename"),
+            "user_agent": self.config.user_agent,
+        }
+
+    def get_live_stream_details(self, item_id: str) -> dict[str, Any]:
+        """Return live channel metadata and token-authorized stream/preview URLs."""
+        meta = self.get_metadata(ContentType.LIVE, item_id)
+        links = self.get_stream_links(ContentType.LIVE, item_id)
+        tokens = self.authorize_links(links, item_id=item_id)
+        streams = [
+            {
+                "title": link.title,
+                "token": tok,
+                "stream_url": f"/api/streams/{tok}",
+                "preview_url": f"/preview?token={tok}",
+            }
+            for link, tok in zip(links, tokens)
+        ]
+        return {
+            "id": meta.id or item_id,
+            "name": meta.name,
+            "content_type": ContentType.LIVE.value,
+            "cover_url": meta.cover_url,
+            "streams": streams,
+        }
+
     def _fetch_download_metadata(self, entry: dict[str, Any]) -> dict[str, Any] | None:
         raw_type = entry.get("content_type")
         raw_id = entry.get("item_id")

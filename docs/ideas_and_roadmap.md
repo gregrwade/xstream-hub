@@ -1,11 +1,7 @@
-- **REST API test page (`/api-test`)**
-  - Minimal browser sanity-test page showing the exact `GET /api/...` URL, HTTP status, timing, and formatted JSON output for `/api/search`, `/api/facets`, `/api/library/episodes/search`, `/api/shows/*`, `/api/movies/*`, and `/api/v1/downloads`.
-- **Validate existing documentation validity**
-  - Audit `docs/README.md`, `docs/rest_api_design.md`, and `docs/media_library_architecture.md` against the current SQLite `catalog.db`, Docker `/data` & `/downloads` layout, and CLI flags; remove very old and out-of-date sections.
-- **Add show subscriptions per season to auto-download in the background**
-  - Let bookmarked series subscribe to specific seasons (or all/new episodes) and have a background scheduler poll for newly available IPTV episodes and queue downloads automatically.
 - **Add a live stream preview**
   - Extend `/preview` + `ffmpeg` to proxy/transcode live channels (`ContentType.LIVE`) into browser-playable fragmented MP4 or HLS without exposing raw provider credentials.
+- **Add show subscriptions per season to auto-download in the background**
+  - Let bookmarked series subscribe to specific seasons (or all/new episodes) and have a background scheduler poll for newly available IPTV episodes and queue downloads automatically.
 - **Build a new JS client page using our API**
   - Single-page frontend consuming `/api/*` exclusively (search, facet filters, library management, episode browser, download queue).
   - Mobile-friendly responsive layout.
@@ -18,6 +14,10 @@
   a list of pre-approved email addresses, and google/gmail based login.
 - **Add cache versioning**
   - Add `schema_version` / `cache_version` on cached rows so a startup background process can scan for out-of-date cache rows with missing fields (e.g., newly added ratings) and automatically upgrade/refresh them in the background.
+- ~~**REST API test page (`/api-test`)**~~
+  - ~~Minimal browser sanity-test page showing the exact `GET /api/...` URL, HTTP status, timing, and formatted JSON output for `/api/search`, `/api/facets`, `/api/library/episodes/search`, `/api/shows/*`, `/api/movies/*`, and `/api/v1/downloads`.~~
+- ~~**Validate existing documentation validity**~~
+  - ~~Audit `docs/README.md`, `docs/rest_api_design.md`, and `docs/media_library_architecture.md` against the current SQLite `catalog.db`, Docker `/data` & `/downloads` layout, and CLI flags; remove very old and out-of-date sections.~~
 
 
 
