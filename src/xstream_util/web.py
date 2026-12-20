@@ -71,6 +71,7 @@ _BASE_TEMPLATE = """<!doctype html>
       <a href="/" style="color:#2563eb;text-decoration:none;margin-right:1rem;">Media Library</a>
       <a href="/iptv" style="color:#2563eb;text-decoration:none;margin-right:1rem;">Browse IPTV</a>
       <a href="/downloads" style="color:#2563eb;text-decoration:none;margin-right:1rem;">Downloads</a>
+      <a href="/app/" style="color:#2563eb;text-decoration:none;margin-right:1rem;">SPA</a>
       <a href="/api-test" style="color:#2563eb;text-decoration:none;margin-right:1rem;">API Test</a>
       <form method="post" action="/cache/clear" style="display:inline;margin:0 0.75rem 0 0;">
         <button type="submit" style="background:#6b7280;padding:0.2rem 0.5rem;font-size:0.8rem;" title="Clear TVMaze, season/VOD, and IPTV metadata caches (keeps library and media files)">Clear Cache</button>
@@ -175,7 +176,17 @@ def _render_page(
 def create_app(service: XstreamService | None = None) -> Any:
     """Create and configure the Flask WSGI application."""
     try:
-        from flask import Flask, Response, g, jsonify, redirect, render_template_string, request, send_file
+        from flask import (
+            Flask,
+            Response,
+            g,
+            jsonify,
+            redirect,
+            render_template_string,
+            request,
+            send_file,
+            send_from_directory,
+        )
     except ImportError as exc:
         raise RuntimeError(
             "Flask is required for the web UI. Install with: pip install -e '.[web]'"
@@ -1877,5 +1888,32 @@ def create_app(service: XstreamService | None = None) -> Any:
             breadcrumbs=[("Home", "/"), ("API Test", None)],
             body_template=body,
         )
+
+    spa_dist_dir = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    if not spa_dist_dir.is_dir():
+        alt_dist = Path("/app/frontend/dist")
+        if alt_dist.is_dir():
+            spa_dist_dir = alt_dist
+
+    @app.get("/app")
+    def spa_redirect() -> Any:
+        return redirect("/app/", code=302)
+
+    @app.get("/app/")
+    @app.get("/app/<path:asset_path>")
+    def serve_spa(asset_path: str = "") -> Any:
+        if not (spa_dist_dir / "index.html").is_file():
+            return (
+                "SPA build not found. Run: npm --prefix frontend install && npm --prefix frontend run build",
+                503,
+            )
+        if asset_path:
+            candidate = (spa_dist_dir / asset_path).resolve()
+            if (
+                candidate.is_file()
+                and spa_dist_dir.resolve() in candidate.parents
+            ):
+                return send_from_directory(spa_dist_dir, asset_path)
+        return send_from_directory(spa_dist_dir, "index.html")
 
     return app

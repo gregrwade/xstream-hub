@@ -94,6 +94,15 @@ class TestDownloadManagerSSE(unittest.TestCase):
                     m_dis.assert_called_once_with("abc123")
                     m_del.assert_called_once_with("abc123")
 
+                # 6. SPA static serving at /app and /app/
+                redir_resp = client.get("/app")
+                self.assertEqual(redir_resp.status_code, 302)
+                self.assertTrue(redir_resp.headers["Location"].endswith("/app/"))
+
+                spa_resp = client.get("/app/")
+                self.assertEqual(spa_resp.status_code, 200)
+                self.assertIn('<div id="root"></div>', spa_resp.get_data(as_text=True))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,449 @@
+import { useMemo, useState } from "react";
+import {
+  Activity,
+  CheckCircle2,
+  Clock,
+  Download,
+  Gauge,
+  Library,
+  Play,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
+  XCircle,
+} from "lucide-react";
+import { useEventStream } from "@/hooks/useEventStream";
+import type { DownloadJob, DownloadsEventPayload } from "@/lib/types";
+import { cn, formatSpeed } from "@/lib/utils";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
+import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+
+type FilterTab = "all" | "active" | "completed" | "stopped";
+
+function badgeVariantFor(
+  status: string
+): "default" | "secondary" | "info" | "warning" | "success" | "destructive" {
+  switch (status) {
+    case "downloading":
+      return "info";
+    case "queued":
+      return "warning";
+    case "completed":
+      return "success";
+    case "failed":
+    case "cancelled":
+      return "destructive";
+    default:
+      return "secondary";
+  }
+}
+
+export function DownloadManager() {
+  const { data, status: connStatus } =
+    useEventStream<DownloadsEventPayload>("downloads");
+  const [activeTab, setActiveTab] = useState<FilterTab>("all");
+  const [query, setQuery] = useState("");
+  const [busyToken, setBusyToken] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const jobs = data?.downloads ?? [];
+
+  const stats = useMemo(() => {
+    let active = 0;
+    let queued = 0;
+    let completed = 0;
+    let stopped = 0;
+    let totalSpeed = 0;
+    for (const j of jobs) {
+      if (j.status === "downloading") {
+        active += 1;
+        totalSpeed += Number(j.speed_bps || 0);
+      } else if (j.status === "queued") {
+        queued += 1;
+      } else if (j.status === "completed") {
+        completed += 1;
+      } else if (j.status === "cancelled" || j.status === "failed") {
+        stopped += 1;
+      }
+    }
+    return { active, queued, completed, stopped, totalSpeed };
+  }, [jobs]);
+
+  const visibleJobs = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return jobs.filter((job) => {
+      const st = job.status || "";
+      if (activeTab === "active" && st !== "downloading" && st !== "queued") {
+        return false;
+      }
+      if (activeTab === "completed" && st !== "completed") return false;
+      if (activeTab === "stopped" && st !== "cancelled" && st !== "failed") {
+        return false;
+      }
+      if (q) {
+        const hay = `${job.slug_filename ?? ""} ${job.token} ${st}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [jobs, activeTab, query]);
+
+  async function runAction(job: DownloadJob, action: string) {
+    setActionError(null);
+    setBusyToken(job.token);
+    try {
+      const res = await fetch(
+        `/api/v1/downloads/${encodeURIComponent(job.token)}/${action}`,
+        { method: "POST" }
+      );
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        setActionError(err.error || `Action failed (HTTP ${res.status})`);
+      }
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusyToken(null);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
+            <Download className="size-5 text-muted-foreground" />
+            Download Manager
+          </h1>
+          <p className="mt-0.5 text-sm text-muted-foreground">
+            Real-time queue updates over Server-Sent Events (
+            <code className="rounded bg-muted px-1 py-0.5 text-xs">
+              /api/v1/events
+            </code>
+            ).
+          </p>
+        </div>
+
+        <Badge
+          variant={
+            connStatus === "live"
+              ? "success"
+              : connStatus === "reconnecting"
+                ? "warning"
+                : "secondary"
+          }
+          className="gap-1.5 rounded-full px-3 py-1"
+        >
+          <span
+            className={cn(
+              "size-2 rounded-full bg-current",
+              connStatus === "live" && "animate-pulse"
+            )}
+          />
+          {connStatus === "live"
+            ? "Live (SSE)"
+            : connStatus === "reconnecting"
+              ? "Reconnecting..."
+              : "Connecting..."}
+        </Badge>
+      </div>
+
+      {actionError && (
+        <Alert variant="destructive">
+          <div>
+            <AlertTitle>Action failed</AlertTitle>
+            <AlertDescription>{actionError}</AlertDescription>
+          </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-7 text-destructive hover:bg-destructive/15 hover:text-destructive"
+            onClick={() => setActionError(null)}
+            aria-label="Dismiss error"
+          >
+            <X className="size-4" />
+          </Button>
+        </Alert>
+      )}
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <Card>
+          <CardHeader className="flex-row items-center justify-between pb-1">
+            <CardDescription>Active</CardDescription>
+            <Activity className="size-4 text-muted-foreground" />
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold">{stats.active}</div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="flex-row items-center justify-between pb-1">
+            <CardDescription>Queued</CardDescription>
+            <Clock className="size-4 text-muted-foreground" />
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold">{stats.queued}</div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="flex-row items-center justify-between pb-1">
+            <CardDescription>Completed</CardDescription>
+            <CheckCircle2 className="size-4 text-muted-foreground" />
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold">{stats.completed}</div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="flex-row items-center justify-between pb-1">
+            <CardDescription>Total Speed</CardDescription>
+            <Gauge className="size-4 text-muted-foreground" />
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold">
+              {formatSpeed(stats.totalSpeed)}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      <Separator />
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Tabs
+          value={activeTab}
+          onValueChange={(v) => setActiveTab(v as FilterTab)}
+        >
+          <TabsList className="flex-wrap h-auto">
+            <TabsTrigger value="all">All ({jobs.length})</TabsTrigger>
+            <TabsTrigger value="active">
+              Active ({stats.active + stats.queued})
+            </TabsTrigger>
+            <TabsTrigger value="completed">
+              Completed ({stats.completed})
+            </TabsTrigger>
+            <TabsTrigger value="stopped">Stopped ({stats.stopped})</TabsTrigger>
+          </TabsList>
+        </Tabs>
+
+        <div className="relative w-full sm:w-64">
+          <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
+          <Input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter filename or token..."
+            className="pl-8"
+          />
+        </div>
+      </div>
+
+      <div className="grid gap-3">
+        {data === null ? (
+          <Card>
+            <CardHeader>
+              <Skeleton className="h-5 w-1/3" />
+              <Skeleton className="h-4 w-1/4" />
+            </CardHeader>
+            <CardContent className="space-y-2">
+              <Skeleton className="h-2 w-full" />
+              <Skeleton className="h-4 w-1/2" />
+            </CardContent>
+          </Card>
+        ) : visibleJobs.length === 0 ? (
+          <Card>
+            <CardContent className="py-10 text-center">
+              <Download className="mx-auto mb-2 size-8 text-muted-foreground/50" />
+              <p className="text-sm font-medium">No matching downloads</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Start a download from the Legacy UI or change your filter.
+              </p>
+            </CardContent>
+          </Card>
+        ) : (
+          visibleJobs.map((job) => {
+            const isStopped =
+              job.status === "failed" || job.status === "cancelled";
+            const isBusy = busyToken === job.token;
+            const indicatorClass =
+              job.status === "completed"
+                ? "bg-emerald-600"
+                : isStopped
+                  ? "bg-destructive"
+                  : "bg-primary";
+
+            return (
+              <Card
+                key={job.token}
+                className="transition-colors hover:border-ring/50"
+              >
+                <CardHeader className="flex-row items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <CardTitle className="break-all text-base">
+                      {job.slug_filename || job.token}
+                    </CardTitle>
+                    <CardDescription className="mt-1 font-mono text-xs">
+                      token: {job.token}
+                    </CardDescription>
+                  </div>
+                  <Badge variant={badgeVariantFor(job.status)}>
+                    {job.status}
+                  </Badge>
+                </CardHeader>
+
+                <CardContent className="space-y-2.5">
+                  <Progress
+                    value={Number(job.percent || 0)}
+                    indicatorClassName={indicatorClass}
+                  />
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                    <span className="font-medium text-foreground">
+                      {job.percent_human ?? "0%"}
+                    </span>
+                    <span>
+                      {job.written_human ?? "0 B"}
+                      {job.total_size ? ` / ${job.total_human ?? ""}` : ""}
+                    </span>
+                    <span>{job.speed_human ?? "0 B/s"}</span>
+                    {job.error && (
+                      <span className="text-destructive">{job.error}</span>
+                    )}
+                  </div>
+                </CardContent>
+
+                <CardFooter className="flex-wrap">
+                  {(job.status === "queued" ||
+                    job.status === "downloading") && (
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      disabled={isBusy}
+                      onClick={() => runAction(job, "cancel")}
+                    >
+                      <XCircle />
+                      Cancel
+                    </Button>
+                  )}
+
+                  {job.status === "completed" && (
+                    <>
+                      {job.rel_path && (
+                        <Button asChild size="sm" variant="default">
+                          <a
+                            href={`/preview?path=${encodeURIComponent(job.rel_path)}&next=/app/`}
+                          >
+                            <Play />
+                            Preview
+                          </a>
+                        </Button>
+                      )}
+                      {job.in_library && job.show_slug && (
+                        <Button asChild size="sm" variant="outline">
+                          <a
+                            href={`/library/${encodeURIComponent(job.show_slug)}`}
+                          >
+                            <Library />
+                            In Library
+                          </a>
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={isBusy}
+                        onClick={() => runAction(job, "dismiss")}
+                      >
+                        Dismiss
+                      </Button>
+
+                      <AlertDialog>
+                        <AlertDialogTrigger asChild>
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            disabled={isBusy}
+                          >
+                            <Trash2 />
+                            Delete File
+                          </Button>
+                        </AlertDialogTrigger>
+                        <AlertDialogContent>
+                          <AlertDialogHeader>
+                            <AlertDialogTitle>Delete file?</AlertDialogTitle>
+                            <AlertDialogDescription>
+                              This removes the download entry and deletes{" "}
+                              <code className="rounded bg-muted px-1 py-0.5 text-xs">
+                                {job.slug_filename || job.token}
+                              </code>{" "}
+                              from disk. This cannot be undone.
+                            </AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <AlertDialogFooter>
+                            <AlertDialogCancel>Cancel</AlertDialogCancel>
+                            <AlertDialogAction
+                              onClick={() => runAction(job, "delete")}
+                            >
+                              Delete File
+                            </AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
+                    </>
+                  )}
+
+                  {isStopped && (
+                    <>
+                      <Button
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => runAction(job, "resume")}
+                      >
+                        <RotateCcw />
+                        Resume
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        disabled={isBusy}
+                        onClick={() => runAction(job, "delete")}
+                      >
+                        <Trash2 />
+                        Delete
+                      </Button>
+                    </>
+                  )}
+                </CardFooter>
+              </Card>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}

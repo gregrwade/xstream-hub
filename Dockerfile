@@ -1,3 +1,10 @@
+FROM node:22-slim AS frontend-builder
+WORKDIR /frontend
+COPY frontend/package.json frontend/package-lock.json* ./
+RUN npm install
+COPY frontend/ ./
+RUN npm run build
+
 FROM ubuntu:24.04
 
 ARG APP_VERSION=dev
@@ -24,6 +31,7 @@ RUN python3 -m venv /opt/venv
 COPY pyproject.toml ./
 COPY docs/README.md ./docs/README.md
 COPY src/ ./src/
+COPY --from=frontend-builder /frontend/dist ./frontend/dist
 
 RUN pip install --no-cache-dir '.[web]'
 
