@@ -154,6 +154,48 @@ class TestLiveStreamPreview(unittest.TestCase):
                     no_ffmpeg_resp = client.get(f"/api/streams/{tok}")
                     self.assertEqual(no_ffmpeg_resp.status_code, 400)
 
+    @unittest.skipUnless(HAS_FLASK, "Flask is not installed")
+    def test_theater_mode_on_file_and_live_preview(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads_dir = Path(tmp) / "downloads"
+            downloads_dir.mkdir()
+            (downloads_dir / "sample_movie.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+            cache_dir = Path(tmp) / "cache"
+            with MockXtreamServer() as server:
+                cfg = ConnectionConfig(
+                    provider="xtream",
+                    url=server.url,
+                    username="testuser",
+                    password="testpass",
+                    downloads_dir=str(downloads_dir),
+                )
+                svc = XstreamService(config=cfg, cache_dir=cache_dir)
+                app = create_app(svc)
+                client = app.test_client()
+
+                # Local file preview (default vs ?theater=1)
+                file_resp = client.get("/preview?path=sample_movie.mp4")
+                self.assertEqual(file_resp.status_code, 200)
+                file_html = file_resp.get_data(as_text=True)
+                self.assertIn('id="theater-toggle"', file_html)
+                self.assertIn("xstream_theater_mode", file_html)
+                self.assertNotIn('<body class="theater-mode">', file_html)
+
+                file_theater = client.get("/preview?path=sample_movie.mp4&theater=1")
+                self.assertEqual(file_theater.status_code, 200)
+                file_theater_html = file_theater.get_data(as_text=True)
+                self.assertIn('<body class="theater-mode">', file_theater_html)
+                self.assertIn("Exit Theater Mode", file_theater_html)
+
+                # Live preview (?theater=1)
+                tok = svc.get_live_stream_details("101")["streams"][0]["token"]
+                live_theater = client.get(f"/preview?token={tok}&theater=1")
+                self.assertEqual(live_theater.status_code, 200)
+                live_html = live_theater.get_data(as_text=True)
+                self.assertIn('<body class="theater-mode">', live_html)
+                self.assertIn('id="theater-toggle"', live_html)
+                self.assertIn("xstream_theater_mode", live_html)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,9 +48,22 @@ _BASE_TEMPLATE = """<!doctype html>
     .tabs a { padding: 0.3rem 0.65rem; border: 1px solid #d1d5db; border-radius: 4px; text-decoration: none; color: #374151; }
     .tabs a.active { background: #2563eb; color: #fff; border-color: #2563eb; }
     code { background: #f3f4f6; padding: 0.15rem 0.35rem; border-radius: 3px; word-break: break-all; }
+    .player-video { width: 100%; max-height: 75vh; background: #000; border-radius: 6px; display: block; }
+    .player-controls { margin-bottom: 0; display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+    .btn-secondary { background: #4b5563; }
+    body.theater-mode { max-width: 100%; margin: 0; padding: 0; background: #0b0f14; color: #e5e7eb; }
+    body.theater-mode header { padding: 0.65rem 1.25rem; margin-bottom: 0.5rem; border-bottom-color: #1f2937; }
+    body.theater-mode nav.breadcrumbs { padding: 0 1.25rem; margin-bottom: 0.5rem; color: #9ca3af; }
+    body.theater-mode nav.breadcrumbs a, body.theater-mode header a { color: #60a5fa !important; }
+    body.theater-mode .meta { color: #9ca3af; }
+    body.theater-mode code { background: #1f2937; color: #e5e7eb; }
+    body.theater-mode h1, body.theater-mode .preview-heading { padding: 0 1.25rem; margin: 0.35rem 0; }
+    body.theater-mode .player-card { background: #000; border: none; border-radius: 0; padding: 0; margin: 0.5rem 0 0; }
+    body.theater-mode .player-video { max-height: calc(100vh - 9rem); border-radius: 0; }
+    body.theater-mode .player-meta { padding: 0.75rem 1.25rem 1.25rem; background: #0b0f14; }
   </style>
 </head>
-<body>
+<body{% if body_class %} class="{{ body_class }}"{% endif %}>
   <header>
     <strong><a href="/" style="color:inherit;text-decoration:none;">xstream-util</a>{% if app_version %} <span class="meta" style="font-weight:normal;">v{{ app_version }}</span>{% endif %}</strong>
     <span class="meta">
@@ -98,12 +111,52 @@ def _get_app_version() -> str:
         return ""
 
 
+_THEATER_MODE_SCRIPT = """
+<script>
+(function () {
+  var STORAGE_KEY = "xstream_theater_mode";
+  var btn = document.getElementById("theater-toggle");
+  function apply(enabled, persist) {
+    document.body.classList.toggle("theater-mode", enabled);
+    if (btn) {
+      btn.textContent = enabled ? "Exit Theater Mode" : "Theater Mode";
+      btn.setAttribute("aria-pressed", enabled ? "true" : "false");
+    }
+    if (persist) {
+      try { localStorage.setItem(STORAGE_KEY, enabled ? "1" : "0"); } catch (e) {}
+    }
+  }
+  var initial = document.body.classList.contains("theater-mode");
+  if (!initial) {
+    try { initial = localStorage.getItem(STORAGE_KEY) === "1"; } catch (e) {}
+  }
+  apply(initial, false);
+  if (btn) {
+    btn.addEventListener("click", function () {
+      apply(!document.body.classList.contains("theater-mode"), true);
+    });
+  }
+  document.addEventListener("keydown", function (ev) {
+    var tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toLowerCase() : "";
+    if (tag === "input" || tag === "textarea" || tag === "select") return;
+    if (ev.key === "t" || ev.key === "T") {
+      apply(!document.body.classList.contains("theater-mode"), true);
+    } else if (ev.key === "Escape" && document.body.classList.contains("theater-mode")) {
+      apply(false, true);
+    }
+  });
+})();
+</script>
+"""
+
+
 def _render_page(
     render_template_string: Any,
     title: str,
     provider_name: str,
     breadcrumbs: list[tuple[str, str | None]],
     body_template: str,
+    body_class: str = "",
     **context: Any,
 ) -> str:
     body = render_template_string(body_template, **context)
@@ -113,6 +166,7 @@ def _render_page(
         provider_name=provider_name,
         app_version=_get_app_version(),
         breadcrumbs=breadcrumbs,
+        body_class=body_class,
         body=body,
     )
 
@@ -501,22 +555,30 @@ def create_app(service: XstreamService | None = None) -> Any:
         next_url = (request.args.get("next") or "/").strip()
         if not next_url.startswith("/"):
             next_url = "/"
+        theater_mode = (request.args.get("theater") or "").strip() == "1"
+        body_class = "theater-mode" if theater_mode else ""
 
         if token:
             target = svc.resolve_stream_target(token)
             body = """
             <h1>Live Preview</h1>
-            <p class="meta">Stream token: <code>{{ token }}</code>{% if item_id %} &middot; Channel ID: <code>{{ item_id }}</code>{% endif %}</p>
-            <div class="card">
-              <video controls autoplay style="width:100%;max-height:75vh;background:#000;border-radius:6px;">
+            <p class="meta preview-heading">Stream token: <code>{{ token }}</code>{% if item_id %} &middot; Channel ID: <code>{{ item_id }}</code>{% endif %}</p>
+            <div class="card player-card">
+              <video controls autoplay class="player-video">
                 <source src="/api/streams/{{ token | urlencode }}" type="video/mp4">
                 Your browser does not support HTML5 video playback.
               </video>
-              <p class="meta" style="margin-top:0.5rem;">
-                Proxying live stream as fragmented MP4 via <code>ffmpeg</code> (credentials stay server-side).
-              </p>
-              <p style="margin-bottom:0;"><a class="btn" href="{{ next_url }}">Back</a></p>
+              <div class="player-meta">
+                <p class="meta" style="margin-top:0.25rem;">
+                  Proxying live stream as fragmented MP4 via <code>ffmpeg</code> (credentials stay server-side).
+                </p>
+                <p class="player-controls">
+                  <a class="btn" href="{{ next_url }}">Back</a>
+                  <button type="button" id="theater-toggle" class="btn btn-secondary" aria-pressed="{{ 'true' if theater_mode else 'false' }}">{{ 'Exit Theater Mode' if theater_mode else 'Theater Mode' }}</button>
+                </p>
+              </div>
             </div>
+            {{ theater_script | safe }}
             """
             return _render_page(
                 render_template_string,
@@ -524,9 +586,12 @@ def create_app(service: XstreamService | None = None) -> Any:
                 provider_name=svc.provider_name,
                 breadcrumbs=[("Live", "/browse/live"), ("Preview", None)],
                 body_template=body,
+                body_class=body_class,
                 token=token,
                 item_id=target.get("item_id"),
                 next_url=next_url,
+                theater_mode=theater_mode,
+                theater_script=_THEATER_MODE_SCRIPT,
             )
 
         rel_path = (request.args.get("path") or "").strip()
@@ -544,25 +609,31 @@ def create_app(service: XstreamService | None = None) -> Any:
             stream_qs_suffix = None
         body = """
         <h1>Preview</h1>
-        <p class="meta">File: <code>{{ rel_path }}</code></p>
-        <div class="card">
-          <video controls preload="metadata" style="width:100%;max-height:75vh;background:#000;border-radius:6px;">
+        <p class="meta preview-heading">File: <code>{{ rel_path }}</code></p>
+        <div class="card player-card">
+          <video controls preload="metadata" class="player-video">
             <source src="/media/stream?path={{ rel_path | urlencode }}{% if transcode_param %}&amp;transcode={{ transcode_param }}{% endif %}">
             Your browser does not support HTML5 video playback.
           </video>
-          <p class="meta" style="margin-top:0.5rem;">
-            {% if will_transcode %}
-              Streaming with live AAC audio transcoding via <code>ffmpeg</code> (video stream copied untouched).
-              <a href="/preview?path={{ rel_path | urlencode }}&amp;transcode=0&amp;next={{ next_url | urlencode }}">Switch to direct stream</a>
-            {% else %}
-              Direct stream (no transcoding).
-              {% if has_ffmpeg %}
-              <a href="/preview?path={{ rel_path | urlencode }}&amp;transcode=1&amp;next={{ next_url | urlencode }}">Try live AAC audio transcode</a>
+          <div class="player-meta">
+            <p class="meta" style="margin-top:0.25rem;">
+              {% if will_transcode %}
+                Streaming with live AAC audio transcoding via <code>ffmpeg</code> (video stream copied untouched).
+                <a href="/preview?path={{ rel_path | urlencode }}&amp;transcode=0&amp;next={{ next_url | urlencode }}">Switch to direct stream</a>
+              {% else %}
+                Direct stream (no transcoding).
+                {% if has_ffmpeg %}
+                <a href="/preview?path={{ rel_path | urlencode }}&amp;transcode=1&amp;next={{ next_url | urlencode }}">Try live AAC audio transcode</a>
+                {% endif %}
               {% endif %}
-            {% endif %}
-          </p>
-          <p style="margin-bottom:0;"><a class="btn" href="{{ next_url }}">Back</a></p>
+            </p>
+            <p class="player-controls">
+              <a class="btn" href="{{ next_url }}">Back</a>
+              <button type="button" id="theater-toggle" class="btn btn-secondary" aria-pressed="{{ 'true' if theater_mode else 'false' }}">{{ 'Exit Theater Mode' if theater_mode else 'Theater Mode' }}</button>
+            </p>
+          </div>
         </div>
+        {{ theater_script | safe }}
         """
         return _render_page(
             render_template_string,
@@ -570,11 +641,14 @@ def create_app(service: XstreamService | None = None) -> Any:
             provider_name=svc.provider_name,
             breadcrumbs=[("Media Library", "/"), ("Preview", None)],
             body_template=body,
+            body_class=body_class,
             rel_path=rel_path,
             next_url=next_url,
             will_transcode=will_transcode,
             has_ffmpeg=bool(shutil.which("ffmpeg")),
             transcode_param=stream_qs_suffix,
+            theater_mode=theater_mode,
+            theater_script=_THEATER_MODE_SCRIPT,
         )
 
     @app.get("/live/stream")
