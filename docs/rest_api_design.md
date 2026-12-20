@@ -56,6 +56,10 @@ flowchart LR
 | `GET /api/v1/downloads/<token>` | `get_download(token)` | — | `200` Download job JSON |
 | `POST /api/v1/downloads/<token>/cancel` | `cancel_download(token)` | — | `200` Updated download job JSON |
 | `DELETE /api/v1/downloads/<token>` | `cancel_download(token)` | — | `200` Updated download job JSON |
+| `POST /api/v1/downloads/<token>/resume` | `resume_download(token)` | — | `200` Updated download job JSON |
+| `POST /api/v1/downloads/<token>/dismiss` | `dismiss_download(token)` | — | `200` Dismissed download job JSON |
+| `POST /api/v1/downloads/<token>/delete` | `delete_download_and_file(token)` | — | `200` Deleted download job & file JSON |
+| `GET /api/v1/events` | SSE event stream (`topics=downloads`) | `?topics=`, `?once=1` | `200` `text/event-stream` (`event: <topic>`, `data: <json>`) |
 
 > [!TIP]
 > A minimal browser sanity-test page is also available at `GET /api-test` for exercising these endpoints interactively.

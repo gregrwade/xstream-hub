@@ -196,6 +196,90 @@ class TestLiveStreamPreview(unittest.TestCase):
                 self.assertIn('id="theater-toggle"', live_html)
                 self.assertIn("xstream_theater_mode", live_html)
 
+    @unittest.skipUnless(HAS_FLASK, "Flask is not installed")
+    def test_transcoded_media_preview_and_seek_start(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads_dir = Path(tmp) / "downloads"
+            show_dir = downloads_dir / "the_expanse"
+            show_dir.mkdir(parents=True)
+            mkv_path = show_dir / "the_expanse_s01e01.mkv"
+            mkv_path.write_bytes(b"fake-mkv-data")
+
+            with MockXtreamServer() as server:
+                cfg = ConnectionConfig(
+                    provider="xtream",
+                    url=server.url,
+                    username="testuser",
+                    password="testpass",
+                    downloads_dir=str(downloads_dir),
+                )
+                svc = XstreamService(config=cfg, cache_dir=tmp)
+                app = create_app(svc)
+                client = app.test_client()
+
+                class _FakeRunResult:
+                    returncode = 0
+                    stdout = "1800.5\n"
+
+                def _fake_which(name: str) -> str | None:
+                    if name == "ffmpeg":
+                        return "/usr/bin/ffmpeg"
+                    if name == "ffprobe":
+                        return "/usr/bin/ffprobe"
+                    return None
+
+                with (
+                    patch("xstream_util.web.shutil.which", side_effect=_fake_which),
+                    patch("xstream_util.web.subprocess.run", return_value=_FakeRunResult()),
+                ):
+                    resp = client.get(
+                        "/preview?path=the_expanse/the_expanse_s01e01.mkv&transcode=1&start=120"
+                    )
+                    self.assertEqual(resp.status_code, 200)
+                    html = resp.get_data(as_text=True)
+                    self.assertIn('id="seek-slider"', html)
+                    self.assertIn('max="1800"', html)
+                    self.assertIn("30:00", html)
+                    self.assertIn('data-jump="30"', html)
+                    self.assertIn('data-jump="-30"', html)
+                    self.assertIn("&amp;start=120.0", html)
+
+                captured_cmds: list[list[str]] = []
+
+                def _fake_popen(cmd: list[str], **kwargs: object) -> _FakeProc:
+                    captured_cmds.append(cmd)
+                    return _FakeProc(b"fmp4-seeked")
+
+                with (
+                    patch("xstream_util.web.shutil.which", return_value="/usr/bin/ffmpeg"),
+                    patch("xstream_util.web.subprocess.Popen", side_effect=_fake_popen),
+                ):
+                    seek_resp = client.get(
+                        "/media/stream?path=the_expanse/the_expanse_s01e01.mkv&transcode=1&start=125"
+                    )
+                    self.assertEqual(seek_resp.status_code, 200)
+                    self.assertEqual(seek_resp.mimetype, "video/mp4")
+                    self.assertEqual(seek_resp.get_data(), b"fmp4-seeked")
+
+                    invalid_resp = client.get(
+                        "/media/stream?path=the_expanse/the_expanse_s01e01.mkv&transcode=1&start=-5"
+                    )
+                    self.assertEqual(invalid_resp.status_code, 200)
+
+                seek_cmd = captured_cmds[0]
+                self.assertIn("-noaccurate_seek", seek_cmd)
+                self.assertIn("-ss", seek_cmd)
+                ss_idx = seek_cmd.index("-ss")
+                i_idx = seek_cmd.index("-i")
+                self.assertEqual(seek_cmd[ss_idx + 1], "125.000")
+                self.assertLess(seek_cmd.index("-noaccurate_seek"), ss_idx)
+                self.assertLess(ss_idx, i_idx)
+                self.assertIn("-avoid_negative_ts", seek_cmd)
+                self.assertIn("make_zero", seek_cmd)
+
+                no_seek_cmd = captured_cmds[1]
+                self.assertNotIn("-ss", no_seek_cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

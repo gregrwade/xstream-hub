@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import mimetypes
 import os
@@ -488,6 +489,43 @@ def create_app(service: XstreamService | None = None) -> Any:
             raise NotFoundError(f"Media file not found: {rel_path!r}")
         return target
 
+    def _parse_start_seconds(raw: str | None) -> float:
+        if not raw:
+            return 0.0
+        try:
+            val = float(raw.strip())
+            return val if val > 0.0 else 0.0
+        except ValueError:
+            return 0.0
+
+    def _probe_media_duration(target: Path) -> float | None:
+        ffprobe_bin = shutil.which("ffprobe")
+        if not ffprobe_bin:
+            return None
+        try:
+            res = subprocess.run(
+                [
+                    ffprobe_bin,
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    str(target),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                val = float(res.stdout.strip())
+                return val if val > 0.0 else None
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None
+        return None
+
     def _stream_via_ffmpeg(cmd: list[str]) -> Response:
         proc = subprocess.Popen(
             cmd,
@@ -597,12 +635,14 @@ def create_app(service: XstreamService | None = None) -> Any:
         rel_path = (request.args.get("path") or "").strip()
         target = _resolve_media_file(rel_path)
         transcode_param = request.args.get("transcode")
+        start_sec = _parse_start_seconds(request.args.get("start"))
         ext = target.suffix.lower()
         will_transcode = bool(
             shutil.which("ffmpeg")
             and transcode_param != "0"
             and (transcode_param == "1" or ext in (".mkv", ".avi", ".mov", ".ts"))
         )
+        duration_sec = _probe_media_duration(target) if will_transcode else None
         if transcode_param in ("0", "1"):
             stream_qs_suffix = transcode_param
         else:
@@ -611,10 +651,22 @@ def create_app(service: XstreamService | None = None) -> Any:
         <h1>Preview</h1>
         <p class="meta preview-heading">File: <code>{{ rel_path }}</code></p>
         <div class="card player-card">
-          <video controls preload="metadata" class="player-video">
-            <source src="/media/stream?path={{ rel_path | urlencode }}{% if transcode_param %}&amp;transcode={{ transcode_param }}{% endif %}">
+          <video id="preview-video" controls preload="metadata" class="player-video">
+            <source src="/media/stream?path={{ rel_path | urlencode }}{% if transcode_param %}&amp;transcode={{ transcode_param }}{% endif %}{% if start_sec > 0 %}&amp;start={{ '%.1f' % start_sec }}{% endif %}">
             Your browser does not support HTML5 video playback.
           </video>
+          {% if will_transcode %}
+          <div class="seek-bar" style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-top:0.5rem;">
+            <button type="button" class="btn btn-secondary jump-btn" data-jump="-300">-5m</button>
+            <button type="button" class="btn btn-secondary jump-btn" data-jump="-30">-30s</button>
+            {% if duration_sec %}
+            <input type="range" id="seek-slider" min="0" max="{{ duration_sec | int }}" value="{{ start_sec | int }}" step="1" style="flex:1;min-width:160px;">
+            {% endif %}
+            <span id="seek-time" class="meta" style="min-width:90px;text-align:center;">0:00{% if duration_sec %} / {{ duration_label }}{% endif %}</span>
+            <button type="button" class="btn btn-secondary jump-btn" data-jump="30">+30s</button>
+            <button type="button" class="btn btn-secondary jump-btn" data-jump="300">+5m</button>
+          </div>
+          {% endif %}
           <div class="player-meta">
             <p class="meta" style="margin-top:0.25rem;">
               {% if will_transcode %}
@@ -633,8 +685,85 @@ def create_app(service: XstreamService | None = None) -> Any:
             </p>
           </div>
         </div>
+        {% if will_transcode %}
+        <script>
+        (function() {
+          var video = document.getElementById('preview-video');
+          var slider = document.getElementById('seek-slider');
+          var timeEl = document.getElementById('seek-time');
+          var baseOffset = {{ start_sec }};
+          var totalDuration = {{ duration_sec if duration_sec else 'null' }};
+          var baseStreamUrl = '/media/stream?path=' + encodeURIComponent({{ rel_path | tojson }}) +
+            ({{ (transcode_param or '') | tojson }} ? '&transcode=' + encodeURIComponent({{ (transcode_param or '') | tojson }}) : '');
+          var dragging = false;
+
+          function fmt(sec) {
+            sec = Math.max(0, Math.floor(sec || 0));
+            var h = Math.floor(sec / 3600);
+            var m = Math.floor((sec % 3600) / 60);
+            var s = sec % 60;
+            var mm = h > 0 ? String(m).padStart(2, '0') : String(m);
+            var ss = String(s).padStart(2, '0');
+            return h > 0 ? (h + ':' + mm + ':' + ss) : (mm + ':' + ss);
+          }
+
+          function updateDisplay(pos) {
+            if (timeEl) {
+              timeEl.textContent = totalDuration ? (fmt(pos) + ' / ' + fmt(totalDuration)) : fmt(pos);
+            }
+            if (slider && !dragging) {
+              slider.value = Math.min(Number(slider.max), Math.max(0, Math.floor(pos)));
+            }
+          }
+
+          function seekTo(targetSec) {
+            targetSec = Math.max(0, targetSec);
+            if (totalDuration) {
+              targetSec = Math.min(totalDuration - 1, targetSec);
+            }
+            baseOffset = targetSec;
+            updateDisplay(baseOffset);
+            video.src = baseStreamUrl + '&start=' + targetSec.toFixed(1);
+            video.load();
+            video.play().catch(function() {});
+          }
+
+          video.addEventListener('timeupdate', function() {
+            updateDisplay(baseOffset + (video.currentTime || 0));
+          });
+
+          if (slider) {
+            slider.addEventListener('input', function() {
+              dragging = true;
+              if (timeEl) {
+                timeEl.textContent = fmt(Number(slider.value)) + ' / ' + fmt(totalDuration);
+              }
+            });
+            slider.addEventListener('change', function() {
+              dragging = false;
+              seekTo(Number(slider.value));
+            });
+          }
+
+          document.querySelectorAll('.jump-btn').forEach(function(btn) {
+            btn.addEventListener('click', function() {
+              var delta = Number(btn.getAttribute('data-jump') || 0);
+              seekTo(baseOffset + (video.currentTime || 0) + delta);
+            });
+          });
+
+          updateDisplay(baseOffset);
+        })();
+        </script>
+        {% endif %}
         {{ theater_script | safe }}
         """
+        duration_label = ""
+        if duration_sec:
+            total_s = int(duration_sec)
+            h, rem = divmod(total_s, 3600)
+            m, s = divmod(rem, 60)
+            duration_label = f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
         return _render_page(
             render_template_string,
             title=f"Preview: {Path(rel_path).name}",
@@ -647,6 +776,9 @@ def create_app(service: XstreamService | None = None) -> Any:
             will_transcode=will_transcode,
             has_ffmpeg=bool(shutil.which("ffmpeg")),
             transcode_param=stream_qs_suffix,
+            start_sec=start_sec,
+            duration_sec=duration_sec,
+            duration_label=duration_label,
             theater_mode=theater_mode,
             theater_script=_THEATER_MODE_SCRIPT,
         )
@@ -662,6 +794,7 @@ def create_app(service: XstreamService | None = None) -> Any:
         target = _resolve_media_file(rel_path)
         ext = target.suffix.lower()
         transcode_param = request.args.get("transcode")
+        start_sec = _parse_start_seconds(request.args.get("start"))
         ffmpeg_bin = shutil.which("ffmpeg")
         should_transcode = bool(
             ffmpeg_bin
@@ -669,31 +802,34 @@ def create_app(service: XstreamService | None = None) -> Any:
             and (transcode_param == "1" or ext in (".mkv", ".avi", ".mov", ".ts"))
         )
         if should_transcode and ffmpeg_bin:
-            cmd = [
-                ffmpeg_bin,
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-                str(target),
-                "-map",
-                "0:v:0",
-                "-map",
-                "0:a:0?",
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-ac",
-                "2",
-                "-f",
-                "mp4",
-                "-movflags",
-                "frag_keyframe+empty_moov+default_base_moof",
-                "pipe:1",
-            ]
+            cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "error"]
+            if start_sec > 0:
+                cmd.extend(["-noaccurate_seek", "-ss", f"{start_sec:.3f}"])
+            cmd.extend(
+                [
+                    "-i",
+                    str(target),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "0:a:0?",
+                    "-c:v",
+                    "copy",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    "-ac",
+                    "2",
+                    "-avoid_negative_ts",
+                    "make_zero",
+                    "-f",
+                    "mp4",
+                    "-movflags",
+                    "frag_keyframe+empty_moov+default_base_moof",
+                    "pipe:1",
+                ]
+            )
             return _stream_via_ffmpeg(cmd)
 
         if ext == ".mkv":
@@ -997,27 +1133,36 @@ def create_app(service: XstreamService | None = None) -> Any:
             link_rows=link_rows,
         )
 
-    @app.get("/downloads")
-    def downloads_page() -> str:
-        jobs = svc.list_downloads()
-        job_rows = []
+    def _build_download_rows(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
         for job in jobs:
             total = job.get("total_size")
             done_bytes = int(job.get("resumed_from") or 0) + int(job.get("bytes_written") or 0)
             if job.get("status") == "completed":
+                pct_num = 100
                 pct_str = "100%"
             elif total and int(total) > 0:
-                pct_str = f"{min(100, int((done_bytes / int(total)) * 100))}%"
+                pct_num = min(100, int((done_bytes / int(total)) * 100))
+                pct_str = f"{pct_num}%"
             else:
+                pct_num = 0
                 pct_str = "?%"
             item_slug = Path(str(job.get("slug_filename") or "")).stem
             show_slug, _ = _parent_show_slug(item_slug) if item_slug else ("", None)
             in_library = bool(show_slug and svc.is_bookmarked(show_slug))
-            job_rows.append(
+            rel_path = ""
+            if show_slug and job.get("slug_filename"):
+                rel_path = f"{show_slug}/{job['slug_filename']}"
+            elif job.get("slug_filename"):
+                rel_path = str(job["slug_filename"])
+            rows.append(
                 {
                     **job,
+                    "done_bytes": done_bytes,
+                    "percent": pct_num,
                     "item_slug": item_slug,
                     "show_slug": show_slug,
+                    "rel_path": rel_path,
                     "in_library": in_library,
                     "written_human": format_bytes(done_bytes),
                     "total_human": format_bytes(total),
@@ -1025,11 +1170,19 @@ def create_app(service: XstreamService | None = None) -> Any:
                     "percent_human": pct_str,
                 }
             )
+        return rows
+
+    @app.get("/downloads")
+    def downloads_page() -> str:
+        job_rows = _build_download_rows(svc.list_downloads())
         main_jobs = [j for j in job_rows if j.get("status") not in ("cancelled", "failed")]
         stopped_jobs = [j for j in job_rows if j.get("status") in ("cancelled", "failed")]
         body = """
         <h1>Downloads</h1>
-        <p class="meta"><a class="btn" href="/downloads">Refresh</a></p>
+        <p class="meta" style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+          <a class="btn" href="/downloads">Refresh</a>
+          <a class="btn btn-secondary" href="/downloads-v2">Try Live Download Manager (SSE Beta)</a>
+        </p>
         <ul class="tree">
           {% if not main_jobs %}
           <li><span class="meta">No active or completed downloads.</span></li>
@@ -1102,6 +1255,222 @@ def create_app(service: XstreamService | None = None) -> Any:
             stopped_jobs=stopped_jobs,
         )
 
+    @app.get("/downloads-v2")
+    def downloads_v2_page() -> str:
+        body = """
+        <style>
+          .dm-header { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 1rem; }
+          .dm-pill { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.25rem 0.65rem; border-radius: 999px; font-size: 0.8rem; font-weight: 600; background: #e5e7eb; color: #374151; }
+          .dm-pill.live { background: #dcfce7; color: #166534; }
+          .dm-pill.reconnecting { background: #fef3c7; color: #92400e; }
+          .dm-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+          .dm-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
+          .dm-stat { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 0.75rem; }
+          .dm-stat-label { font-size: 0.75rem; color: #6b7280; text-transform: uppercase; letter-spacing: 0.04em; }
+          .dm-stat-value { font-size: 1.25rem; font-weight: 700; color: #111827; margin-top: 0.15rem; }
+          .dm-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 1rem; }
+          .dm-tabs { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+          .dm-tab { border: 1px solid #d1d5db; background: #fff; color: #374151; padding: 0.35rem 0.75rem; border-radius: 6px; cursor: pointer; font-size: 0.85rem; }
+          .dm-tab.active { background: #2563eb; border-color: #2563eb; color: #fff; }
+          .dm-search { padding: 0.4rem 0.65rem; border: 1px solid #d1d5db; border-radius: 6px; font-size: 0.9rem; min-width: 200px; }
+          .dm-list { display: grid; gap: 0.75rem; }
+          .dm-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 0.9rem 1rem; }
+          .dm-card.failed { border-left: 4px solid #dc2626; }
+          .dm-card.completed { border-left: 4px solid #16a34a; }
+          .dm-card.downloading { border-left: 4px solid #2563eb; }
+          .dm-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem; flex-wrap: wrap; }
+          .dm-title { font-weight: 600; color: #111827; word-break: break-word; }
+          .dm-badge { font-size: 0.75rem; font-weight: 600; padding: 0.15rem 0.5rem; border-radius: 999px; background: #e5e7eb; color: #374151; text-transform: uppercase; }
+          .dm-badge.downloading { background: #dbeafe; color: #1d4ed8; }
+          .dm-badge.queued { background: #fef3c7; color: #92400e; }
+          .dm-badge.completed { background: #dcfce7; color: #166534; }
+          .dm-badge.failed, .dm-badge.cancelled { background: #fee2e2; color: #991b1b; }
+          .dm-progress-wrap { height: 8px; background: #e5e7eb; border-radius: 999px; overflow: hidden; margin: 0.6rem 0; }
+          .dm-progress-bar { height: 100%; background: #2563eb; transition: width 0.25s ease; }
+          .dm-progress-bar.completed { background: #16a34a; }
+          .dm-progress-bar.stopped { background: #dc2626; }
+          .dm-meta { font-size: 0.85rem; color: #4b5563; display: flex; gap: 0.75rem; flex-wrap: wrap; }
+          .dm-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; margin-top: 0.65rem; }
+          .dm-btn { border: 0; border-radius: 6px; padding: 0.35rem 0.7rem; font-size: 0.82rem; cursor: pointer; text-decoration: none; color: #fff; background: #2563eb; display: inline-block; }
+          .dm-btn.secondary { background: #4b5563; }
+          .dm-btn.danger { background: #dc2626; }
+          .dm-btn.success { background: #16a34a; }
+        </style>
+        <div class="dm-header">
+          <h1 style="margin:0;">Download Manager <span style="font-size:0.8rem;font-weight:500;color:#6b7280;">(SSE Beta)</span></h1>
+          <span id="sse-status" class="dm-pill"><span class="dm-dot"></span><span>Connecting...</span></span>
+        </div>
+        <div class="dm-stats">
+          <div class="dm-stat"><div class="dm-stat-label">Active</div><div id="stat-active" class="dm-stat-value">0</div></div>
+          <div class="dm-stat"><div class="dm-stat-label">Queued</div><div id="stat-queued" class="dm-stat-value">0</div></div>
+          <div class="dm-stat"><div class="dm-stat-label">Completed</div><div id="stat-completed" class="dm-stat-value">0</div></div>
+          <div class="dm-stat"><div class="dm-stat-label">Total Speed</div><div id="stat-speed" class="dm-stat-value">0 B/s</div></div>
+        </div>
+        <div class="dm-toolbar">
+          <div class="dm-tabs" role="tablist">
+            <button type="button" class="dm-tab active" data-filter="all">All</button>
+            <button type="button" class="dm-tab" data-filter="active">Active &amp; Queued</button>
+            <button type="button" class="dm-tab" data-filter="completed">Completed</button>
+            <button type="button" class="dm-tab" data-filter="stopped">Cancelled &amp; Failed</button>
+          </div>
+          <input id="dm-filter-text" class="dm-search" type="search" placeholder="Filter by filename or token...">
+        </div>
+        <div id="dm-list" class="dm-list">
+          <div class="dm-card"><span class="meta">Waiting for live event stream...</span></div>
+        </div>
+        <script>
+        (function() {
+          var statusEl = document.getElementById('sse-status');
+          var listEl = document.getElementById('dm-list');
+          var searchEl = document.getElementById('dm-filter-text');
+          var currentFilter = 'all';
+          var latestJobs = [];
+
+          function setConn(state, text) {
+            statusEl.className = 'dm-pill ' + state;
+            statusEl.querySelector('span:last-child').textContent = text;
+          }
+
+          function esc(val) {
+            return String(val == null ? '' : val)
+              .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+          }
+
+          function fmtSpeed(bps) {
+            var v = Number(bps || 0);
+            if (v <= 0) return '0 B/s';
+            var units = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
+            var i = 0;
+            while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+            return (i === 0 ? Math.round(v) : v.toFixed(1)) + ' ' + units[i];
+          }
+
+          function matchesFilter(job) {
+            var st = job.status || '';
+            if (currentFilter === 'active' && st !== 'downloading' && st !== 'queued') return false;
+            if (currentFilter === 'completed' && st !== 'completed') return false;
+            if (currentFilter === 'stopped' && st !== 'cancelled' && st !== 'failed') return false;
+            var q = (searchEl.value || '').trim().toLowerCase();
+            if (q) {
+              var hay = ((job.slug_filename || '') + ' ' + (job.token || '') + ' ' + st).toLowerCase();
+              if (hay.indexOf(q) === -1) return false;
+            }
+            return true;
+          }
+
+          async function runAction(url, method) {
+            try {
+              var res = await fetch(url, { method: method || 'POST' });
+              if (!res.ok) {
+                var err = await res.json().catch(function() { return {}; });
+                alert(err.error || ('Action failed: HTTP ' + res.status));
+              }
+            } catch (e) {
+              alert('Request error: ' + e);
+            }
+          }
+
+          function render() {
+            var active = 0, queued = 0, completed = 0, totalSpeed = 0;
+            latestJobs.forEach(function(j) {
+              if (j.status === 'downloading') { active++; totalSpeed += Number(j.speed_bps || 0); }
+              else if (j.status === 'queued') queued++;
+              else if (j.status === 'completed') completed++;
+            });
+            document.getElementById('stat-active').textContent = active;
+            document.getElementById('stat-queued').textContent = queued;
+            document.getElementById('stat-completed').textContent = completed;
+            document.getElementById('stat-speed').textContent = fmtSpeed(totalSpeed);
+
+            var visible = latestJobs.filter(matchesFilter);
+            if (!visible.length) {
+              listEl.innerHTML = '<div class="dm-card"><span class="meta">No matching downloads.</span></div>';
+              return;
+            }
+
+            listEl.innerHTML = visible.map(function(j) {
+              var st = j.status || 'unknown';
+              var cardCls = 'dm-card ' + (st === 'failed' || st === 'cancelled' ? 'failed' : st);
+              var barCls = 'dm-progress-bar ' + (st === 'completed' ? 'completed' : (st === 'failed' || st === 'cancelled' ? 'stopped' : ''));
+              var pct = Number(j.percent || 0);
+              var sizeStr = esc(j.written_human) + (j.total_size ? (' / ' + esc(j.total_human)) : '');
+              var actions = '';
+              if (st === 'queued' || st === 'downloading') {
+                actions += '<button type="button" class="dm-btn danger" data-act="cancel" data-token="' + esc(j.token) + '">Cancel</button>';
+              } else if (st === 'completed') {
+                if (j.rel_path) {
+                  actions += '<a class="dm-btn success" href="/preview?path=' + encodeURIComponent(j.rel_path) + '&next=/downloads-v2">Preview</a>';
+                }
+                if (j.in_library && j.show_slug) {
+                  actions += '<a class="dm-btn" href="/library/' + encodeURIComponent(j.show_slug) + '">In Library</a>';
+                }
+                actions += '<button type="button" class="dm-btn secondary" data-act="dismiss" data-token="' + esc(j.token) + '">Dismiss</button>';
+                actions += '<button type="button" class="dm-btn danger" data-act="delete" data-token="' + esc(j.token) + '">Delete File</button>';
+              } else {
+                actions += '<button type="button" class="dm-btn" data-act="resume" data-token="' + esc(j.token) + '">Resume</button>';
+                actions += '<button type="button" class="dm-btn danger" data-act="delete" data-token="' + esc(j.token) + '">Delete</button>';
+              }
+              return '<div class="' + cardCls + '">' +
+                '<div class="dm-card-top">' +
+                  '<div class="dm-title">' + esc(j.slug_filename || j.token) + '</div>' +
+                  '<span class="dm-badge ' + esc(st) + '">' + esc(st) + '</span>' +
+                '</div>' +
+                '<div class="dm-progress-wrap"><div class="' + barCls + '" style="width:' + pct + '%;"></div></div>' +
+                '<div class="dm-meta">' +
+                  '<span>' + esc(j.percent_human) + '</span>' +
+                  '<span>' + sizeStr + '</span>' +
+                  '<span>' + esc(j.speed_human) + '</span>' +
+                  '<span>token: <code>' + esc(j.token) + '</code></span>' +
+                  (j.error ? ('<span style="color:#dc2626;">' + esc(j.error) + '</span>') : '') +
+                '</div>' +
+                '<div class="dm-actions">' + actions + '</div>' +
+              '</div>';
+            }).join('');
+          }
+
+          listEl.addEventListener('click', function(ev) {
+            var btn = ev.target.closest('button[data-act]');
+            if (!btn) return;
+            var act = btn.getAttribute('data-act');
+            var tok = btn.getAttribute('data-token');
+            if (!tok) return;
+            runAction('/api/v1/downloads/' + encodeURIComponent(tok) + '/' + act, 'POST');
+          });
+
+          document.querySelectorAll('.dm-tab').forEach(function(tab) {
+            tab.addEventListener('click', function() {
+              document.querySelectorAll('.dm-tab').forEach(function(t) { t.classList.remove('active'); });
+              tab.classList.add('active');
+              currentFilter = tab.getAttribute('data-filter') || 'all';
+              render();
+            });
+          });
+
+          searchEl.addEventListener('input', render);
+
+          var es = new EventSource('/api/v1/events?topics=downloads');
+          es.onopen = function() { setConn('live', 'Live (SSE)'); };
+          es.onerror = function() { setConn('reconnecting', 'Reconnecting...'); };
+          es.addEventListener('downloads', function(ev) {
+            setConn('live', 'Live (SSE)');
+            try {
+              var data = JSON.parse(ev.data);
+              latestJobs = Array.isArray(data.downloads) ? data.downloads : [];
+              render();
+            } catch (e) {}
+          });
+        })();
+        </script>
+        """
+        return _render_page(
+            render_template_string,
+            title="Download Manager (Beta)",
+            provider_name=svc.provider_name,
+            breadcrumbs=[("Home", "/"), ("Downloads", "/downloads"), ("Live Manager", None)],
+            body_template=body,
+        )
+
     @app.post("/downloads/start")
     def web_start_download() -> Any:
         token = (request.form.get("token") or "").strip()
@@ -1159,6 +1528,69 @@ def create_app(service: XstreamService | None = None) -> Any:
     @app.delete("/api/v1/downloads/<token>")
     def api_cancel_download(token: str) -> Any:
         return jsonify(svc.cancel_download(token))
+
+    @app.post("/api/v1/downloads/<token>/resume")
+    def api_resume_download(token: str) -> Any:
+        return jsonify(svc.resume_download(token))
+
+    @app.post("/api/v1/downloads/<token>/dismiss")
+    def api_dismiss_download(token: str) -> Any:
+        return jsonify(svc.dismiss_download(token))
+
+    @app.post("/api/v1/downloads/<token>/delete")
+    def api_delete_download(token: str) -> Any:
+        return jsonify(svc.delete_download_and_file(token))
+
+    @app.get("/api/v1/events")
+    def api_event_stream() -> Response:
+        raw_topics = (request.args.get("topics") or "downloads").strip()
+        topics = [t.strip().lower() for t in raw_topics.split(",") if t.strip()]
+        if not topics:
+            topics = ["downloads"]
+
+        topic_collectors: dict[str, Any] = {
+            "downloads": lambda: {"downloads": _build_download_rows(svc.list_downloads(log=False))},
+        }
+        unknown = [t for t in topics if t not in topic_collectors]
+        if unknown:
+            raise ValueError(f"Unsupported event topic(s): {', '.join(unknown)}")
+
+        once = _parse_bool(request.args.get("once"))
+
+        def _format_sse(event_name: str, payload: Any) -> str:
+            return f"event: {event_name}\ndata: {json.dumps(payload)}\n\n"
+
+        def _generate() -> Any:
+            last_serialized: dict[str, str] = {}
+            idle_ticks = 0
+            while True:
+                emitted = False
+                for topic in topics:
+                    payload = topic_collectors[topic]()
+                    encoded = json.dumps(payload, sort_keys=True)
+                    if last_serialized.get(topic) != encoded:
+                        last_serialized[topic] = encoded
+                        emitted = True
+                        yield f"event: {topic}\ndata: {encoded}\n\n"
+                if once:
+                    break
+                if emitted:
+                    idle_ticks = 0
+                else:
+                    idle_ticks += 1
+                    if idle_ticks >= 15:
+                        idle_ticks = 0
+                        yield ": keepalive\n\n"
+                time.sleep(1.0)
+
+        return Response(
+            _generate(),
+            mimetype="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     def _parse_api_content_type(raw: str | None) -> ContentType | None:
         val = (raw or "").strip().lower()

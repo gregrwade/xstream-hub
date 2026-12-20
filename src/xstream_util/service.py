@@ -568,17 +568,23 @@ class XstreamService:
         )
         return job
 
-    def list_downloads(self, status: str | None = None) -> list[dict[str, Any]]:
+    def list_downloads(
+        self,
+        status: str | None = None,
+        *,
+        log: bool = True,
+    ) -> list[dict[str, Any]]:
         jobs = list_download_jobs(self.downloads_state_dir)
         if status:
             target = status.strip().lower()
             jobs = [j for j in jobs if str(j.get("status", "")).lower() == target]
-        logger.info(
-            "[%s] list_downloads status=%r -> %d",
-            self.provider_name,
-            status,
-            len(jobs),
-        )
+        if log:
+            logger.info(
+                "[%s] list_downloads status=%r -> %d",
+                self.provider_name,
+                status,
+                len(jobs),
+            )
         return jobs
 
     def get_download(self, token: str) -> dict[str, Any]:
