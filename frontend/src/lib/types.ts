@@ -131,3 +131,59 @@ export interface LibraryEpisodeSearchResponse {
   offset: number;
   items: LibraryEpisodeSearchHit[];
 }
+
+export interface LiveCategory {
+  id: string;
+  name: string;
+  content_type: string;
+}
+
+export interface LiveChannel {
+  id: string;
+  name: string;
+  content_type: string;
+  category?: string | null;
+  category_name?: string | null;
+  cover_url?: string | null;
+  stream_icon?: string | null;
+}
+
+export interface LiveListResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  items: LiveChannel[];
+}
+
+export interface LiveStreamOption {
+  title: string;
+  token: string;
+  stream_url: string;
+  preview_url: string;
+}
+
+export interface LiveStreamDetailsResponse {
+  id: string;
+  name: string;
+  content_type: string;
+  cover_url?: string | null;
+  streams: LiveStreamOption[];
+}
+
+export interface OrphanItem {
+  slug?: string;
+  filename?: string;
+  rel_path: string;
+  show_slug?: string;
+  content_type?: string;
+  guessed_type?: string;
+  proposed_rel_path?: string;
+  can_import?: boolean;
+  reason?: string;
+  size?: number;
+}
+
+export interface OrphansResponse {
+  total: number;
+  items: OrphanItem[];
+}

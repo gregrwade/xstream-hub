@@ -91,7 +91,18 @@ class TestLiveStreamPreview(unittest.TestCase):
                 app = create_app(svc)
                 client = app.test_client()
 
-                # 1. JSON API for live channel returns tokenized URLs without credentials
+                # 1. JSON API for live categories, listing, and channel details
+                cats_resp = client.get("/api/live/categories")
+                self.assertEqual(cats_resp.status_code, 200)
+                cats_payload = cats_resp.get_json()
+                self.assertGreaterEqual(len(cats_payload["categories"]), 1)
+
+                list_resp = client.get("/api/live")
+                self.assertEqual(list_resp.status_code, 200)
+                list_payload = list_resp.get_json()
+                self.assertGreaterEqual(list_payload["total"], 1)
+                self.assertTrue(any(it["id"] == "101" for it in list_payload["items"]))
+
                 resp = client.get("/api/live/101")
                 self.assertEqual(resp.status_code, 200)
                 payload = resp.get_json()
@@ -243,6 +254,14 @@ class TestLiveStreamPreview(unittest.TestCase):
                     self.assertIn('data-jump="30"', html)
                     self.assertIn('data-jump="-30"', html)
                     self.assertIn("&amp;start=120.0", html)
+
+                    info_resp = client.get(
+                        "/api/media/info?path=the_expanse/the_expanse_s01e01.mkv&transcode=1"
+                    )
+                    self.assertEqual(info_resp.status_code, 200)
+                    info_json = info_resp.get_json()
+                    self.assertTrue(info_json["will_transcode"])
+                    self.assertAlmostEqual(info_json["duration_sec"], 1800.5)
 
                 captured_cmds: list[list[str]] = []
 

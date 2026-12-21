@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   Activity,
+  BookmarkPlus,
   CheckCircle2,
   Clock,
   Download,
@@ -125,6 +126,26 @@ export function DownloadManager() {
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         setActionError(err.error || `Action failed (HTTP ${res.status})`);
+      }
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusyToken(null);
+    }
+  }
+
+  async function addCompletedToLibrary(job: DownloadJob) {
+    setActionError(null);
+    setBusyToken(job.token);
+    try {
+      const res = await fetch("/api/orphans/bookmark", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rel_path: job.rel_path || job.item_slug || "" }),
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        setActionError(err.error || `Failed to bookmark (HTTP ${res.status})`);
       }
     } catch (e) {
       setActionError(e instanceof Error ? e.message : String(e));
@@ -356,22 +377,34 @@ export function DownloadManager() {
                       {job.rel_path && (
                         <Button asChild size="sm" variant="default">
                           <a
-                            href={`/preview?path=${encodeURIComponent(job.rel_path)}&next=/app/`}
+                            href={`#/preview?path=${encodeURIComponent(job.rel_path)}&next=${encodeURIComponent("#/downloads")}`}
                           >
                             <Play />
                             Preview
                           </a>
                         </Button>
                       )}
-                      {job.in_library && job.show_slug && (
+                      {job.in_library && job.show_slug ? (
                         <Button asChild size="sm" variant="outline">
                           <a
-                            href={`/library/${encodeURIComponent(job.show_slug)}`}
+                            href={`#/library/series/${encodeURIComponent(job.show_slug)}`}
                           >
                             <Library />
                             In Library
                           </a>
                         </Button>
+                      ) : (
+                        job.item_slug && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() => addCompletedToLibrary(job)}
+                          >
+                            <BookmarkPlus />
+                            Add to Library
+                          </Button>
+                        )
                       )}
                       <Button
                         size="sm"

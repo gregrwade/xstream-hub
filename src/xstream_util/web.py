@@ -1555,6 +1555,110 @@ def create_app(service: XstreamService | None = None) -> Any:
     def api_delete_download(token: str) -> Any:
         return jsonify(svc.delete_download_and_file(token))
 
+    @app.post("/api/library/bookmark")
+    def api_bookmark_item() -> Any:
+        payload = request.get_json(silent=True) or {}
+        raw_type = str(payload.get("content_type") or "").strip().lower()
+        item_id = str(payload.get("item_id") or "").strip()
+        if not raw_type or not item_id:
+            return jsonify({"error": "Missing 'content_type' or 'item_id'"}), 400
+        if raw_type in ("movie", "movies", "vod"):
+            ct = ContentType.VOD
+        elif raw_type in ("show", "shows", "series"):
+            ct = ContentType.SERIES
+        else:
+            return jsonify({"error": f"Unsupported content_type: {raw_type!r}"}), 400
+        entry = svc.bookmark_item(ct, item_id)
+        return jsonify(entry), 201
+
+    @app.delete("/api/library/<slug>")
+    @app.post("/api/library/<slug>/remove")
+    def api_remove_bookmark(slug: str) -> Any:
+        svc.remove_bookmark(slug)
+        return jsonify({"removed": True, "slug": slug})
+
+    @app.delete("/api/media/<item_slug>")
+    @app.post("/api/media/<item_slug>/delete")
+    def api_delete_media(item_slug: str) -> Any:
+        deleted = svc.delete_media(item_slug)
+        return jsonify({"deleted": deleted, "item_slug": item_slug})
+
+    @app.get("/api/orphans")
+    def api_list_orphans() -> Any:
+        items = svc.list_orphaned_media()
+        return jsonify({"total": len(items), "items": items})
+
+    @app.post("/api/orphans/bookmark")
+    def api_bookmark_orphan() -> Any:
+        payload = request.get_json(silent=True) or {}
+        rel_path = str(payload.get("rel_path") or "").strip()
+        if not rel_path:
+            return jsonify({"error": "Missing 'rel_path'"}), 400
+        svc.bookmark_orphan(rel_path)
+        return jsonify({"bookmarked": True, "rel_path": rel_path})
+
+    @app.post("/api/orphans/bookmark-all")
+    def api_bookmark_all_orphans() -> Any:
+        count = svc.bookmark_all_importable_orphans()
+        return jsonify({"imported": count})
+
+    @app.post("/api/orphans/delete")
+    def api_delete_orphan() -> Any:
+        payload = request.get_json(silent=True) or {}
+        rel_path = str(payload.get("rel_path") or "").strip()
+        if not rel_path:
+            return jsonify({"error": "Missing 'rel_path'"}), 400
+        svc.delete_orphan_file(rel_path)
+        return jsonify({"deleted": True, "rel_path": rel_path})
+
+    @app.post("/api/orphans/delete-invalid")
+    def api_delete_invalid_orphans() -> Any:
+        count = svc.delete_all_invalid_orphans()
+        return jsonify({"deleted": count})
+
+    @app.post("/api/cache/clear")
+    def api_clear_cache() -> Any:
+        svc.clear_non_media_caches()
+        return jsonify({"cleared": True})
+
+    @app.get("/api/links")
+    def api_get_authorized_links() -> Any:
+        raw_type = (request.args.get("type") or "").strip().lower()
+        item_id = (request.args.get("id") or "").strip()
+        if not raw_type or not item_id:
+            return jsonify({"error": "Missing 'type' or 'id' query parameter"}), 400
+        if raw_type in ("movie", "movies", "vod"):
+            ct = ContentType.VOD
+        elif raw_type in ("show", "shows", "series"):
+            ct = ContentType.SERIES
+        elif raw_type == "live":
+            ct = ContentType.LIVE
+        else:
+            return jsonify({"error": f"Unsupported type: {raw_type!r}"}), 400
+        season_raw = request.args.get("season")
+        episode_raw = request.args.get("episode")
+        try:
+            season = int(season_raw) if season_raw and season_raw.strip() else None
+            episode = int(episode_raw) if episode_raw and episode_raw.strip() else None
+        except ValueError:
+            return jsonify({"error": "Invalid season or episode parameter"}), 400
+        links = svc.get_stream_links(ct, item_id, season=season, episode=episode)
+        tokens = svc.authorize_links(links, item_id=item_id)
+        return jsonify(
+            {
+                "links": [
+                    {
+                        "title": link.title,
+                        "token": tok,
+                        "slug_filename": build_download_filename(link),
+                        "season_num": link.season_num,
+                        "episode_num": link.episode_num,
+                    }
+                    for link, tok in zip(links, tokens)
+                ]
+            }
+        )
+
     @app.get("/api/v1/events")
     def api_event_stream() -> Response:
         raw_topics = (request.args.get("topics") or "downloads").strip()
@@ -1776,6 +1880,57 @@ def create_app(service: XstreamService | None = None) -> Any:
             data,
             mimetype=raw_ct,
             headers={**cache_headers, "X-Cover-Cache": "MISS"},
+        )
+
+    @app.get("/api/media/info")
+    def api_media_info() -> Any:
+        rel_path = (request.args.get("path") or "").strip()
+        target = _resolve_media_file(rel_path)
+        ext = target.suffix.lower()
+        transcode_param = request.args.get("transcode")
+        has_ffmpeg = bool(shutil.which("ffmpeg"))
+        will_transcode = bool(
+            has_ffmpeg
+            and transcode_param != "0"
+            and (transcode_param == "1" or ext in (".mkv", ".avi", ".mov", ".ts"))
+        )
+        duration_sec = _probe_media_duration(target) if will_transcode else None
+        return jsonify(
+            {
+                "rel_path": rel_path,
+                "filename": target.name,
+                "ext": ext,
+                "has_ffmpeg": has_ffmpeg,
+                "will_transcode": will_transcode,
+                "duration_sec": duration_sec,
+            }
+        )
+
+    @app.get("/api/live/categories")
+    def api_live_categories() -> Any:
+        search = (request.args.get("search") or "").strip() or None
+        cats = svc.get_categories(ContentType.LIVE, search=search)
+        return jsonify({"categories": [c.to_dict() for c in cats]})
+
+    @app.get("/api/live")
+    def api_live_list() -> Any:
+        category = (request.args.get("category") or "").strip() or None
+        search = (request.args.get("search") or "").strip() or None
+        try:
+            limit = max(1, min(int(request.args.get("limit", "48")), 200))
+            offset = max(0, int(request.args.get("offset", "0")))
+        except ValueError:
+            return jsonify({"error": "Invalid limit or offset parameter"}), 400
+        items = svc.list_shows(ContentType.LIVE, category=category, search=search)
+        total = len(items)
+        page = items[offset : offset + limit]
+        return jsonify(
+            {
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+                "items": [item.to_dict() for item in page],
+            }
         )
 
     @app.get("/api/live/<item_id>")

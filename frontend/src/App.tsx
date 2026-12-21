@@ -7,21 +7,27 @@ import {
   Radio,
   Search,
   Sun,
+  Trash2,
 } from "lucide-react";
 import { DownloadManager } from "@/components/DownloadManager";
 import {
   LibraryBrowser,
   type LibraryRouteTarget,
 } from "@/components/LibraryBrowser";
+import { LiveBrowser } from "@/components/LiveBrowser";
+import { MediaPreview } from "@/components/MediaPreview";
 import { SearchBrowser } from "@/components/SearchBrowser";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
-type ActiveView = "downloads" | "search" | "library";
+type ActiveView = "downloads" | "search" | "library" | "live" | "preview";
 
 interface ParsedRoute {
   view: ActiveView;
   libraryTarget: LibraryRouteTarget | null;
+  liveChannelId: string | null;
+  previewPath: string | null;
+  previewNext: string;
 }
 
 function getInitialDark(): boolean {
@@ -42,9 +48,50 @@ function parseHashRoute(): ParsedRoute {
   const raw = (window.location.hash || "").replace(/^#/, "");
   const [pathPart, qsPart] = raw.split("?");
   const path = (pathPart || "").toLowerCase();
+  const params = new URLSearchParams(qsPart || "");
+
+  if (path === "/preview" || path === "preview") {
+    const previewPath = params.get("path");
+    const previewNext = params.get("next") || "#/library";
+    if (previewPath) {
+      return {
+        view: "preview",
+        libraryTarget: null,
+        liveChannelId: null,
+        previewPath,
+        previewNext,
+      };
+    }
+  }
 
   if (path === "/search" || path === "search") {
-    return { view: "search", libraryTarget: null };
+    return {
+      view: "search",
+      libraryTarget: null,
+      liveChannelId: null,
+      previewPath: null,
+      previewNext: "#/downloads",
+    };
+  }
+
+  const liveMatch = pathPart.match(/^\/?live\/([^/]+)$/i);
+  if (liveMatch) {
+    return {
+      view: "live",
+      libraryTarget: null,
+      liveChannelId: decodeURIComponent(liveMatch[1]),
+      previewPath: null,
+      previewNext: "#/live",
+    };
+  }
+  if (path === "/live" || path === "live") {
+    return {
+      view: "live",
+      libraryTarget: null,
+      liveChannelId: null,
+      previewPath: null,
+      previewNext: "#/live",
+    };
   }
 
   const libDetailMatch = pathPart.match(/^\/?library\/(series|movie)\/([^/]+)$/i);
@@ -52,23 +99,69 @@ function parseHashRoute(): ParsedRoute {
     const contentType =
       libDetailMatch[1].toLowerCase() === "series" ? "series" : "movie";
     const key = decodeURIComponent(libDetailMatch[2]);
-    const params = new URLSearchParams(qsPart || "");
     const seasonRaw = params.get("season");
     const season =
       seasonRaw && !Number.isNaN(Number(seasonRaw)) ? Number(seasonRaw) : null;
-    return { view: "library", libraryTarget: { contentType, key, season } };
+    return {
+      view: "library",
+      libraryTarget: { contentType, key, season },
+      liveChannelId: null,
+      previewPath: null,
+      previewNext: "#/library",
+    };
   }
 
   if (path === "/library" || path === "library") {
-    return { view: "library", libraryTarget: null };
+    return {
+      view: "library",
+      libraryTarget: null,
+      liveChannelId: null,
+      previewPath: null,
+      previewNext: "#/library",
+    };
   }
 
-  return { view: "downloads", libraryTarget: null };
+  if (path === "/downloads" || path === "downloads") {
+    return {
+      view: "downloads",
+      libraryTarget: null,
+      liveChannelId: null,
+      previewPath: null,
+      previewNext: "#/downloads",
+    };
+  }
+
+  return {
+    view: "library",
+    libraryTarget: null,
+    liveChannelId: null,
+    previewPath: null,
+    previewNext: "#/library",
+  };
 }
 
 export function App() {
   const [dark, setDark] = useState<boolean>(getInitialDark);
   const [route, setRoute] = useState<ParsedRoute>(parseHashRoute);
+  const [theaterMode, setTheaterMode] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
+  const [cacheNotice, setCacheNotice] = useState<string | null>(null);
+
+  async function handleClearCache() {
+    setClearingCache(true);
+    setCacheNotice(null);
+    try {
+      const res = await fetch("/api/cache/clear", { method: "POST" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setCacheNotice("Cleared");
+      window.setTimeout(() => setCacheNotice(null), 2500);
+    } catch {
+      setCacheNotice("Error");
+      window.setTimeout(() => setCacheNotice(null), 3000);
+    } finally {
+      setClearingCache(false);
+    }
+  }
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -80,10 +173,22 @@ export function App() {
   }, [dark]);
 
   useEffect(() => {
-    const onHashChange = () => setRoute(parseHashRoute());
+    const onHashChange = () => {
+      setRoute(parseHashRoute());
+      setTheaterMode(false);
+    };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
+
+  useEffect(() => {
+    if (!theaterMode) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setTheaterMode(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [theaterMode]);
 
   function navigate(next: ActiveView) {
     window.location.hash = `#/${next}`;
@@ -92,6 +197,16 @@ export function App() {
   function openLibraryItem(target: LibraryRouteTarget) {
     const qs = target.season ? `?season=${target.season}` : "";
     window.location.hash = `#/library/${target.contentType}/${encodeURIComponent(target.key)}${qs}`;
+  }
+
+  function openLiveChannel(channelId: string) {
+    window.location.hash = `#/live/${encodeURIComponent(channelId)}`;
+  }
+
+  function goToHash(targetHash: string) {
+    window.location.hash = targetHash.startsWith("#")
+      ? targetHash
+      : `#${targetHash}`;
   }
 
   return (
@@ -109,13 +224,22 @@ export function App() {
             </div>
             <nav className="flex flex-wrap items-center gap-1 text-sm">
               <Button
-                variant={route.view === "downloads" ? "secondary" : "ghost"}
+                variant={route.view === "library" ? "secondary" : "ghost"}
                 size="sm"
                 className="h-8"
-                onClick={() => navigate("downloads")}
+                onClick={() => navigate("library")}
               >
-                <Download />
-                Downloads
+                <Library />
+                Library
+              </Button>
+              <Button
+                variant={route.view === "live" ? "secondary" : "ghost"}
+                size="sm"
+                className="h-8"
+                onClick={() => navigate("live")}
+              >
+                <Radio />
+                Live
               </Button>
               <Button
                 variant={route.view === "search" ? "secondary" : "ghost"}
@@ -127,28 +251,32 @@ export function App() {
                 Search
               </Button>
               <Button
-                variant={route.view === "library" ? "secondary" : "ghost"}
+                variant={route.view === "downloads" ? "secondary" : "ghost"}
                 size="sm"
                 className="h-8"
-                onClick={() => navigate("library")}
+                onClick={() => navigate("downloads")}
               >
-                <Library />
-                Library
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-8 text-muted-foreground"
-                disabled
-                title="Planned in #17"
-              >
-                <Radio />
-                Live
+                <Download />
+                Downloads
               </Button>
             </nav>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs"
+              disabled={clearingCache}
+              onClick={handleClearCache}
+              title="Clear TVMaze, season/VOD, and IPTV metadata caches (keeps library and media files)"
+            >
+              <Trash2 className="size-3.5" />
+              {cacheNotice ?? (clearingCache ? "Clearing..." : "Clear Cache")}
+            </Button>
+            <Button asChild variant="ghost" size="sm" className="h-8 text-xs">
+              <a href="/api-test">API Test</a>
+            </Button>
             <Button
               variant="ghost"
               size="icon"
@@ -169,14 +297,36 @@ export function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl px-4 py-6">
-        {route.view === "search" ? (
+      <main
+        className={
+          theaterMode
+            ? "mx-auto w-full max-w-none px-0 py-2"
+            : "mx-auto max-w-5xl px-4 py-6"
+        }
+      >
+        {route.view === "preview" && route.previewPath ? (
+          <MediaPreview
+            relPath={route.previewPath}
+            nextHash={route.previewNext}
+            onBack={goToHash}
+            theaterMode={theaterMode}
+            onToggleTheater={() => setTheaterMode((t) => !t)}
+          />
+        ) : route.view === "search" ? (
           <SearchBrowser onOpenItem={openLibraryItem} />
         ) : route.view === "library" ? (
           <LibraryBrowser
             selected={route.libraryTarget}
             onSelect={openLibraryItem}
             onClearSelected={() => navigate("library")}
+          />
+        ) : route.view === "live" ? (
+          <LiveBrowser
+            activeChannelId={route.liveChannelId}
+            onSelectChannel={openLiveChannel}
+            onClearChannel={() => navigate("live")}
+            theaterMode={theaterMode}
+            onToggleTheater={() => setTheaterMode((t) => !t)}
           />
         ) : (
           <DownloadManager />

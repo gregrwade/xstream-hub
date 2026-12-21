@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  BookmarkPlus,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -97,6 +98,40 @@ export function SearchBrowser({
   const [results, setResults] = useState<SearchResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [bookmarkingId, setBookmarkingId] = useState<string | null>(null);
+
+  async function bookmarkItem(item: SearchItem) {
+    setBookmarkingId(`${item.content_type}:${item.id}`);
+    setError(null);
+    try {
+      const res = await fetch("/api/library/bookmark", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          content_type: item.content_type,
+          item_id: item.id,
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      setResults((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((it) =>
+                it.id === item.id && it.content_type === item.content_type
+                  ? { ...it, in_library: true }
+                  : it
+              ),
+            }
+          : prev
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBookmarkingId(null);
+    }
+  }
 
   // Debounce search query
   useEffect(() => {
@@ -577,16 +612,25 @@ export function SearchBrowser({
                       )}
                     </CardContent>
 
-                    <CardFooter className="justify-between border-t pt-3">
+                    <CardFooter className="justify-between gap-2 border-t pt-3">
                       {item.in_library ? (
                         <Badge variant="success" className="gap-1">
                           <Library className="size-3" />
                           In Library
                         </Badge>
                       ) : (
-                        <span className="text-[11px] font-mono text-muted-foreground">
-                          id: {item.id}
-                        </span>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="h-7 text-xs"
+                          disabled={bookmarkingId === `${item.content_type}:${item.id}`}
+                          onClick={() => bookmarkItem(item)}
+                        >
+                          <BookmarkPlus className="size-3" />
+                          {bookmarkingId === `${item.content_type}:${item.id}`
+                            ? "Adding..."
+                            : "Bookmark"}
+                        </Button>
                       )}
                       {onOpenItem ? (
                         <Button
