@@ -9,8 +9,11 @@ import {
   Sun,
 } from "lucide-react";
 import { DownloadManager } from "@/components/DownloadManager";
+import { SearchBrowser } from "@/components/SearchBrowser";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+
+type ActiveView = "downloads" | "search";
 
 function getInitialDark(): boolean {
   try {
@@ -26,8 +29,15 @@ function getInitialDark(): boolean {
   );
 }
 
+function getViewFromHash(): ActiveView {
+  const hash = (window.location.hash || "").toLowerCase();
+  if (hash === "#/search" || hash === "#search") return "search";
+  return "downloads";
+}
+
 export function App() {
   const [dark, setDark] = useState<boolean>(getInitialDark);
+  const [view, setView] = useState<ActiveView>(getViewFromHash);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -37,6 +47,17 @@ export function App() {
       // Ignore storage access errors
     }
   }, [dark]);
+
+  useEffect(() => {
+    const onHashChange = () => setView(getViewFromHash());
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  function navigate(next: ActiveView) {
+    setView(next);
+    window.location.hash = `#/${next}`;
+  }
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -52,16 +73,20 @@ export function App() {
               </Badge>
             </div>
             <nav className="flex flex-wrap items-center gap-1 text-sm">
-              <Button variant="secondary" size="sm" className="h-8">
+              <Button
+                variant={view === "downloads" ? "secondary" : "ghost"}
+                size="sm"
+                className="h-8"
+                onClick={() => navigate("downloads")}
+              >
                 <Download />
                 Downloads
               </Button>
               <Button
-                variant="ghost"
+                variant={view === "search" ? "secondary" : "ghost"}
                 size="sm"
-                className="h-8 text-muted-foreground"
-                disabled
-                title="Planned in #15"
+                className="h-8"
+                onClick={() => navigate("search")}
               >
                 <Search />
                 Search
@@ -111,7 +136,7 @@ export function App() {
       </header>
 
       <main className="mx-auto max-w-5xl px-4 py-6">
-        <DownloadManager />
+        {view === "search" ? <SearchBrowser /> : <DownloadManager />}
       </main>
     </div>
   );

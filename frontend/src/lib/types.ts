@@ -30,3 +30,50 @@ export interface DownloadJob {
 export interface DownloadsEventPayload {
   downloads: DownloadJob[];
 }
+
+export type FacetField =
+  | "categories"
+  | "genres"
+  | "directors"
+  | "cast"
+  | "years";
+
+export interface FacetValue {
+  value: string;
+  count: number;
+}
+
+export interface FacetListResponse {
+  field: FacetField;
+  type: string;
+  in_library: boolean;
+  total: number;
+  limit: number;
+  offset: number;
+  items: FacetValue[];
+}
+
+export interface SearchItem {
+  id: string;
+  slug: string;
+  name: string;
+  content_type: "series" | "vod" | string;
+  category?: string | null;
+  plot?: string | null;
+  cast?: string | null;
+  director?: string | null;
+  genre?: string | null;
+  release_date?: string | null;
+  year?: number | null;
+  rating?: string | number | null;
+  cover_url?: string | null;
+  in_library?: boolean;
+}
+
+export interface SearchResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  in_library: boolean;
+  items: SearchItem[];
+}
