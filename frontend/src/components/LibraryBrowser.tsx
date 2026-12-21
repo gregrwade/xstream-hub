@@ -21,6 +21,7 @@ import type {
   ShowDetailsResponse,
   ShowEpisodesResponse,
 } from "@/lib/types";
+import { coverProxyUrl } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -57,18 +58,18 @@ function Poster({
 }) {
   const [failed, setFailed] = useState(false);
   const dims = size === "lg" ? "h-48 w-32" : "h-24 w-16";
+  const src = coverProxyUrl(url);
 
   return (
     <div
       className={`flex ${dims} shrink-0 items-center justify-center overflow-hidden rounded-md border bg-muted text-muted-foreground`}
     >
-      {url && !failed ? (
+      {src && !failed ? (
         <img
-          src={url}
+          src={src}
           alt={alt}
           loading="lazy"
           decoding="async"
-          referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
           className="h-full w-full object-cover"
         />

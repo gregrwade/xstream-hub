@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import mimetypes
@@ -9,6 +10,8 @@ import os
 import shutil
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -1702,6 +1705,78 @@ def create_app(service: XstreamService | None = None) -> Any:
     @app.get("/api/movies/<id_or_slug>")
     def api_movie_details(id_or_slug: str) -> Any:
         return jsonify(svc.get_movie_details(id_or_slug))
+
+    covers_cache_dir = svc.base_cache_dir / "covers"
+    _max_cover_bytes = 5 * 1024 * 1024  # 5 MB safety cap
+    _cover_ext_by_mime = {
+        "image/jpeg": ".jpg",
+        "image/jpg": ".jpg",
+        "image/png": ".png",
+        "image/webp": ".webp",
+        "image/gif": ".gif",
+        "image/avif": ".avif",
+    }
+
+    @app.get("/api/cover")
+    def api_cover_proxy() -> Any:
+        raw_url = (request.args.get("url") or "").strip()
+        if not raw_url or not raw_url.lower().startswith(("http://", "https://")):
+            return jsonify({"error": "Invalid or missing http(s) 'url' parameter"}), 400
+
+        digest = hashlib.sha256(raw_url.encode("utf-8")).hexdigest()[:24]
+        meta_path = covers_cache_dir / f"{digest}.json"
+        cache_headers = {"Cache-Control": "public, max-age=604800"}
+
+        if meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                img_file = covers_cache_dir / str(meta.get("file") or "")
+                content_type = str(meta.get("content_type") or "image/jpeg")
+                if img_file.is_file() and covers_cache_dir.resolve() in img_file.resolve().parents:
+                    resp = send_file(img_file, mimetype=content_type, conditional=True)
+                    resp.headers["Cache-Control"] = cache_headers["Cache-Control"]
+                    resp.headers["X-Cover-Cache"] = "HIT"
+                    return resp
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+
+        req = urllib.request.Request(
+            raw_url,
+            headers={"User-Agent": svc.config.user_agent or "xstream-util/1.0"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as upstream:
+                raw_ct = (upstream.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if not raw_ct.startswith("image/"):
+                    return jsonify({"error": f"Upstream returned non-image content type: {raw_ct or 'unknown'}"}), 502
+                data = upstream.read(_max_cover_bytes + 1)
+                if len(data) > _max_cover_bytes:
+                    return jsonify({"error": "Cover image exceeds maximum allowed size (5 MB)"}), 502
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            return jsonify({"error": f"Failed to fetch cover image: {exc}"}), 502
+
+        ext = _cover_ext_by_mime.get(raw_ct, ".img")
+        img_filename = f"{digest}{ext}"
+        img_path = covers_cache_dir / img_filename
+        try:
+            covers_cache_dir.mkdir(parents=True, exist_ok=True)
+            tmp_img = img_path.with_suffix(f"{ext}.tmp")
+            tmp_img.write_bytes(data)
+            tmp_img.replace(img_path)
+            tmp_meta = meta_path.with_suffix(".json.tmp")
+            tmp_meta.write_text(
+                json.dumps({"file": img_filename, "content_type": raw_ct, "url": raw_url}),
+                encoding="utf-8",
+            )
+            tmp_meta.replace(meta_path)
+        except OSError:
+            pass
+
+        return Response(
+            data,
+            mimetype=raw_ct,
+            headers={**cache_headers, "X-Cover-Cache": "MISS"},
+        )
 
     @app.get("/api/live/<item_id>")
     def api_live_details(item_id: str) -> Any:

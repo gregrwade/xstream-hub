@@ -17,3 +17,14 @@ export function formatSpeed(bps?: number | null): string {
   }
   return `${idx === 0 ? Math.round(scaled) : scaled.toFixed(1)} ${units[idx]}`;
 }
+
+export function coverProxyUrl(url?: string | null): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("/")) return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    return `/api/cover?url=${encodeURIComponent(trimmed)}`;
+  }
+  return undefined;
+}
