@@ -9,11 +9,20 @@ import {
   Sun,
 } from "lucide-react";
 import { DownloadManager } from "@/components/DownloadManager";
+import {
+  LibraryBrowser,
+  type LibraryRouteTarget,
+} from "@/components/LibraryBrowser";
 import { SearchBrowser } from "@/components/SearchBrowser";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
-type ActiveView = "downloads" | "search";
+type ActiveView = "downloads" | "search" | "library";
+
+interface ParsedRoute {
+  view: ActiveView;
+  libraryTarget: LibraryRouteTarget | null;
+}
 
 function getInitialDark(): boolean {
   try {
@@ -29,15 +38,37 @@ function getInitialDark(): boolean {
   );
 }
 
-function getViewFromHash(): ActiveView {
-  const hash = (window.location.hash || "").toLowerCase();
-  if (hash === "#/search" || hash === "#search") return "search";
-  return "downloads";
+function parseHashRoute(): ParsedRoute {
+  const raw = (window.location.hash || "").replace(/^#/, "");
+  const [pathPart, qsPart] = raw.split("?");
+  const path = (pathPart || "").toLowerCase();
+
+  if (path === "/search" || path === "search") {
+    return { view: "search", libraryTarget: null };
+  }
+
+  const libDetailMatch = pathPart.match(/^\/?library\/(series|movie)\/([^/]+)$/i);
+  if (libDetailMatch) {
+    const contentType =
+      libDetailMatch[1].toLowerCase() === "series" ? "series" : "movie";
+    const key = decodeURIComponent(libDetailMatch[2]);
+    const params = new URLSearchParams(qsPart || "");
+    const seasonRaw = params.get("season");
+    const season =
+      seasonRaw && !Number.isNaN(Number(seasonRaw)) ? Number(seasonRaw) : null;
+    return { view: "library", libraryTarget: { contentType, key, season } };
+  }
+
+  if (path === "/library" || path === "library") {
+    return { view: "library", libraryTarget: null };
+  }
+
+  return { view: "downloads", libraryTarget: null };
 }
 
 export function App() {
   const [dark, setDark] = useState<boolean>(getInitialDark);
-  const [view, setView] = useState<ActiveView>(getViewFromHash);
+  const [route, setRoute] = useState<ParsedRoute>(parseHashRoute);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -49,14 +80,18 @@ export function App() {
   }, [dark]);
 
   useEffect(() => {
-    const onHashChange = () => setView(getViewFromHash());
+    const onHashChange = () => setRoute(parseHashRoute());
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
   function navigate(next: ActiveView) {
-    setView(next);
     window.location.hash = `#/${next}`;
+  }
+
+  function openLibraryItem(target: LibraryRouteTarget) {
+    const qs = target.season ? `?season=${target.season}` : "";
+    window.location.hash = `#/library/${target.contentType}/${encodeURIComponent(target.key)}${qs}`;
   }
 
   return (
@@ -74,7 +109,7 @@ export function App() {
             </div>
             <nav className="flex flex-wrap items-center gap-1 text-sm">
               <Button
-                variant={view === "downloads" ? "secondary" : "ghost"}
+                variant={route.view === "downloads" ? "secondary" : "ghost"}
                 size="sm"
                 className="h-8"
                 onClick={() => navigate("downloads")}
@@ -83,7 +118,7 @@ export function App() {
                 Downloads
               </Button>
               <Button
-                variant={view === "search" ? "secondary" : "ghost"}
+                variant={route.view === "search" ? "secondary" : "ghost"}
                 size="sm"
                 className="h-8"
                 onClick={() => navigate("search")}
@@ -92,11 +127,10 @@ export function App() {
                 Search
               </Button>
               <Button
-                variant="ghost"
+                variant={route.view === "library" ? "secondary" : "ghost"}
                 size="sm"
-                className="h-8 text-muted-foreground"
-                disabled
-                title="Planned in #16"
+                className="h-8"
+                onClick={() => navigate("library")}
               >
                 <Library />
                 Library
@@ -136,7 +170,17 @@ export function App() {
       </header>
 
       <main className="mx-auto max-w-5xl px-4 py-6">
-        {view === "search" ? <SearchBrowser /> : <DownloadManager />}
+        {route.view === "search" ? (
+          <SearchBrowser onOpenItem={openLibraryItem} />
+        ) : route.view === "library" ? (
+          <LibraryBrowser
+            selected={route.libraryTarget}
+            onSelect={openLibraryItem}
+            onClearSelected={() => navigate("library")}
+          />
+        ) : (
+          <DownloadManager />
+        )}
       </main>
     </div>
   );

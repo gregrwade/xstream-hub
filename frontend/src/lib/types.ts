@@ -68,6 +68,9 @@ export interface SearchItem {
   rating?: string | number | null;
   cover_url?: string | null;
   in_library?: boolean;
+  downloaded?: boolean;
+  local_count?: number;
+  rel_path?: string | null;
 }
 
 export interface SearchResponse {
@@ -76,4 +79,55 @@ export interface SearchResponse {
   offset: number;
   in_library: boolean;
   items: SearchItem[];
+}
+
+export interface EpisodeItem {
+  id?: string | null;
+  season_num: number;
+  episode_num: number;
+  title: string;
+  container_extension?: string | null;
+  duration?: string | number | null;
+  air_date?: string | null;
+  plot?: string | null;
+  rating?: string | number | null;
+  downloaded?: boolean;
+  rel_path?: string | null;
+}
+
+export interface ShowDetailsResponse extends SearchItem {
+  seasons: number[];
+  season_count: number;
+  episode_count: number;
+  episodes?: EpisodeItem[];
+}
+
+export interface ShowEpisodesResponse {
+  show: ShowDetailsResponse;
+  season: number | null;
+  seasons: number[];
+  season_count: number;
+  episode_count: number;
+  episodes: EpisodeItem[];
+}
+
+export interface LibraryEpisodeSearchHit {
+  show_slug?: string;
+  slug?: string;
+  show_name?: string;
+  name?: string;
+  season_num: number;
+  episode_num: number;
+  title: string;
+  air_date?: string | null;
+  plot?: string | null;
+  duration?: string | number | null;
+}
+
+export interface LibraryEpisodeSearchResponse {
+  query: string;
+  total: number;
+  limit: number;
+  offset: number;
+  items: LibraryEpisodeSearchHit[];
 }

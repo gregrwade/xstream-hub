@@ -18,6 +18,7 @@ import type {
   SearchItem,
   SearchResponse,
 } from "@/lib/types";
+import { coverProxyUrl } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -49,17 +50,17 @@ const PAGE_SIZE = 24;
 function PosterThumb({ item }: { item: SearchItem }) {
   const [failed, setFailed] = useState(false);
   const isSeries = item.content_type === "series";
-  const showImage = Boolean(item.cover_url && !failed);
+  const src = coverProxyUrl(item.cover_url);
+  const showImage = Boolean(src && !failed);
 
   return (
     <div className="flex h-24 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-muted text-muted-foreground">
       {showImage ? (
         <img
-          src={item.cover_url ?? undefined}
+          src={src}
           alt={item.name}
           loading="lazy"
           decoding="async"
-          referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
           className="h-full w-full object-cover"
         />
@@ -72,7 +73,13 @@ function PosterThumb({ item }: { item: SearchItem }) {
   );
 }
 
-export function SearchBrowser() {
+import type { LibraryRouteTarget } from "@/components/LibraryBrowser";
+
+export function SearchBrowser({
+  onOpenItem,
+}: {
+  onOpenItem?: (target: LibraryRouteTarget) => void;
+} = {}) {
   const [mediaType, setMediaType] = useState<MediaTypeFilter>("all");
   const [inLibrary, setInLibrary] = useState(false);
   const [queryInput, setQueryInput] = useState("");
@@ -581,12 +588,28 @@ export function SearchBrowser() {
                           id: {item.id}
                         </span>
                       )}
-                      <Button asChild size="sm" variant="outline" className="h-7">
-                        <a href={legacyHref(item)}>
+                      {onOpenItem ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7"
+                          onClick={() =>
+                            onOpenItem({
+                              contentType: isSeries ? "series" : "movie",
+                              key: item.in_library && item.slug ? item.slug : item.id,
+                            })
+                          }
+                        >
                           {item.in_library ? "Open" : "Details"}
-                          <ExternalLink className="size-3" />
-                        </a>
-                      </Button>
+                        </Button>
+                      ) : (
+                        <Button asChild size="sm" variant="outline" className="h-7">
+                          <a href={legacyHref(item)}>
+                            {item.in_library ? "Open" : "Details"}
+                            <ExternalLink className="size-3" />
+                          </a>
+                        </Button>
+                      )}
                     </CardFooter>
                   </Card>
                 );
