@@ -724,6 +724,39 @@ class CatalogDB:
         now = _utc_now_iso()
         year = _extract_year(release_date, name)
         with self._connect() as conn:
+            if (
+                cover_url is None
+                or category is None
+                or plot is None
+                or cast_text is None
+                or director is None
+                or genre is None
+                or release_date is None
+                or rating is None
+                or tmdb_id is None
+            ):
+                cat_row = conn.execute(
+                    """
+                    SELECT category, plot, cast_text, director, genre, release_date, year, rating, cover_url, tmdb_id
+                    FROM catalog_items
+                    WHERE content_type = ? AND slug = ?
+                    ORDER BY (cover_url IS NOT NULL) DESC
+                    LIMIT 1
+                    """,
+                    (content_type.value, slug),
+                ).fetchone()
+                if cat_row is not None:
+                    category = category if category is not None else cat_row["category"]
+                    plot = plot if plot is not None else cat_row["plot"]
+                    cast_text = cast_text if cast_text is not None else cat_row["cast_text"]
+                    director = director if director is not None else cat_row["director"]
+                    genre = genre if genre is not None else cat_row["genre"]
+                    release_date = release_date if release_date is not None else cat_row["release_date"]
+                    if year is None and cat_row["year"] is not None:
+                        year = cat_row["year"]
+                    rating = rating if rating is not None else cat_row["rating"]
+                    cover_url = cover_url if cover_url is not None else cat_row["cover_url"]
+                    tmdb_id = tmdb_id if tmdb_id is not None else cat_row["tmdb_id"]
             existing = conn.execute(
                 "SELECT added_at FROM library_items WHERE content_type = ? AND slug = ?",
                 (content_type.value, slug),
@@ -840,12 +873,20 @@ class CatalogDB:
                 slug = str(r["slug"])
                 ct_val = str(r["content_type"])
                 # Enrich missing metadata from catalog_items if available
-                if not r["plot"] or not r["cast_text"] or not r["genre"] or not r["director"] or not r["category"]:
+                if (
+                    not r["cover_url"]
+                    or not r["plot"]
+                    or not r["cast_text"]
+                    or not r["genre"]
+                    or not r["director"]
+                    or not r["category"]
+                ):
                     cat_row = conn.execute(
                         """
                         SELECT category, plot, cast_text, director, genre, release_date, year, rating, cover_url, tmdb_id
                         FROM catalog_items
                         WHERE content_type = ? AND slug = ?
+                        ORDER BY (cover_url IS NOT NULL) DESC
                         LIMIT 1
                         """,
                         (ct_val, slug),
