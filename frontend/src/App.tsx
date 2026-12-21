@@ -16,7 +16,6 @@ import {
 import { LiveBrowser } from "@/components/LiveBrowser";
 import { MediaPreview } from "@/components/MediaPreview";
 import { SearchBrowser } from "@/components/SearchBrowser";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
 type ActiveView = "downloads" | "search" | "library" | "live" | "preview";
@@ -211,61 +210,58 @@ export function App() {
   return (
     <div className="min-h-screen bg-background text-foreground">
       <header className="sticky top-0 z-40 border-b bg-card/80 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="flex items-center gap-2">
+        <div className="mx-auto flex max-w-5xl flex-nowrap items-center justify-between gap-1 px-2 py-2 md:gap-3 md:px-4 md:py-3">
+          <div className="flex min-w-0 flex-1 items-center gap-4 md:flex-initial">
+            <div className="hidden items-center gap-2 md:flex">
               <span className="text-base font-semibold tracking-tight">
                 xstream-util
               </span>
-              <Badge variant="outline" className="text-[10px]">
-                SPA
-              </Badge>
             </div>
-            <nav className="flex flex-wrap items-center gap-1 text-sm">
+            <nav className="flex flex-1 flex-nowrap items-center gap-0.5 text-sm md:flex-initial md:gap-1">
               <Button
                 variant={route.view === "library" ? "secondary" : "ghost"}
                 size="sm"
-                className="h-8"
+                className="h-8 gap-1 px-2 text-xs md:gap-1.5 md:px-3 md:text-sm"
                 onClick={() => navigate("library")}
               >
-                <Library />
+                <Library className="size-3.5 md:size-4" />
                 Library
               </Button>
               <Button
                 variant={route.view === "live" ? "secondary" : "ghost"}
                 size="sm"
-                className="h-8"
+                className="h-8 gap-1 px-2 text-xs md:gap-1.5 md:px-3 md:text-sm"
                 onClick={() => navigate("live")}
               >
-                <Radio />
+                <Radio className="size-3.5 md:size-4" />
                 Live
               </Button>
               <Button
                 variant={route.view === "search" ? "secondary" : "ghost"}
                 size="sm"
-                className="h-8"
+                className="h-8 gap-1 px-2 text-xs md:gap-1.5 md:px-3 md:text-sm"
                 onClick={() => navigate("search")}
               >
-                <Search />
+                <Search className="size-3.5 md:size-4" />
                 Search
               </Button>
               <Button
                 variant={route.view === "downloads" ? "secondary" : "ghost"}
                 size="sm"
-                className="h-8"
+                className="h-8 gap-1 px-2 text-xs md:gap-1.5 md:px-3 md:text-sm"
                 onClick={() => navigate("downloads")}
               >
-                <Download />
+                <Download className="size-3.5 md:size-4" />
                 Downloads
               </Button>
             </nav>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1 md:gap-2">
             <Button
               variant="outline"
               size="sm"
-              className="h-8 text-xs"
+              className="hidden h-8 text-xs md:inline-flex"
               disabled={clearingCache}
               onClick={handleClearCache}
               title="Clear TVMaze, season/VOD, and IPTV metadata caches (keeps library and media files)"
@@ -273,13 +269,18 @@ export function App() {
               <Trash2 className="size-3.5" />
               {cacheNotice ?? (clearingCache ? "Clearing..." : "Clear Cache")}
             </Button>
-            <Button asChild variant="ghost" size="sm" className="h-8 text-xs">
+            <Button
+              asChild
+              variant="ghost"
+              size="sm"
+              className="hidden h-8 text-xs md:inline-flex"
+            >
               <a href="/api-test">API Test</a>
             </Button>
             <Button
               variant="ghost"
               size="icon"
-              className="size-8"
+              className="size-8 shrink-0"
               onClick={() => setDark((d) => !d)}
               aria-label="Toggle color theme"
               title={dark ? "Switch to light mode" : "Switch to dark mode"}
@@ -294,7 +295,7 @@ export function App() {
         className={
           theaterMode
             ? "mx-auto w-full max-w-none px-0 py-2"
-            : "mx-auto max-w-5xl px-4 py-6"
+            : "mx-auto max-w-5xl px-3 py-4 md:px-4 md:py-6"
         }
       >
         {route.view === "preview" && route.previewPath ? (
