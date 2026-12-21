@@ -5,28 +5,17 @@ RUN npm install
 COPY frontend/ ./
 RUN npm run build
 
-FROM ubuntu:24.04
+FROM python:3.12-alpine
 
-ARG APP_VERSION=dev
-
-ENV DEBIAN_FRONTEND=noninteractive \
-    PYTHONUNBUFFERED=1 \
-    PATH="/opt/venv/bin:$PATH" \
+ENV PYTHONUNBUFFERED=1 \
     XTREAM_DATA_DIR=/data \
-    XTREAM_DOWNLOADS_DIR=/downloads \
-    XSTREAM_VERSION=${APP_VERSION}
+    XTREAM_DOWNLOADS_DIR=/downloads
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 \
-    python3-venv \
-    python3-pip \
+RUN apk add --no-cache \
     ca-certificates \
-    ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+    ffmpeg
 
 WORKDIR /app
-
-RUN python3 -m venv /opt/venv
 
 COPY pyproject.toml ./
 COPY docs/README.md ./docs/README.md
@@ -36,6 +25,9 @@ COPY --from=frontend-builder /frontend/dist ./frontend/dist
 RUN pip install --no-cache-dir '.[web]'
 
 RUN mkdir -p /data /downloads
+
+ARG APP_VERSION=dev
+ENV XSTREAM_VERSION=${APP_VERSION}
 
 VOLUME ["/data", "/downloads"]
 EXPOSE 5000
