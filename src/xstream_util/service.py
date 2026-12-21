@@ -1480,6 +1480,20 @@ class XstreamService:
             limit=limit,
             offset=offset,
         )
+        local = find_local_media(self.media_dir, Path(self.config.downloads_dir))
+        for item in result["items"]:
+            slug = str(item.get("slug") or "")
+            if item.get("content_type") == ContentType.VOD.value:
+                info = local.get(slug)
+                item["local_count"] = 1 if info is not None else 0
+                item["downloaded"] = info is not None
+                item["rel_path"] = info.get("rel_path") if info else None
+            else:
+                prefix = f"{slug}_s"
+                count = sum(1 for k in local if k.startswith(prefix)) if slug else 0
+                item["local_count"] = count
+                item["downloaded"] = count > 0
+                item["rel_path"] = None
         logger.info(
             "[%s] search_catalog type=%s in_library=%s q=%r -> %d/%d",
             self.provider_name,
@@ -1586,7 +1600,16 @@ class XstreamService:
                     if not existing.get("plot") and ep.plot:
                         existing["plot"] = ep.plot
 
-        return [ep_map[k] for k in sorted(ep_map)]
+        local = find_local_media(self.media_dir, Path(self.config.downloads_dir))
+        enriched: list[dict[str, Any]] = []
+        for k in sorted(ep_map):
+            ep = ep_map[k]
+            ep_slug = f"{slug}_s{k[0]:02d}e{k[1]:02d}"
+            local_info = local.get(ep_slug)
+            ep["downloaded"] = local_info is not None
+            ep["rel_path"] = local_info.get("rel_path") if local_info else None
+            enriched.append(ep)
+        return enriched
 
     def get_show_details(self, id_or_slug: str) -> dict[str, Any]:
         self._ensure_catalog_loaded(ContentType.SERIES)
@@ -1644,6 +1667,9 @@ class XstreamService:
         base["seasons"] = seasons
         base["season_count"] = len(seasons)
         base["episode_count"] = len(all_eps)
+        local_count = sum(1 for ep in all_eps if ep.get("downloaded"))
+        base["local_count"] = local_count
+        base["downloaded"] = local_count > 0
         return base
 
     def get_show_episodes(self, id_or_slug: str, season: int | None = None) -> dict[str, Any]:
@@ -1706,8 +1732,13 @@ class XstreamService:
         if "cast_text" in base:
             base["cast"] = base.pop("cast_text")
         base["id"] = str(primary.get("provider_item_id") or base.get("slug") or id_or_slug)
-        base["slug"] = str(base.get("slug") or canonical_slug(str(base.get("name") or id_or_slug)))
+        movie_slug = str(base.get("slug") or canonical_slug(str(base.get("name") or id_or_slug)))
+        base["slug"] = movie_slug
         base["in_library"] = lib is not None
+        local_info = find_local_media(self.media_dir, Path(self.config.downloads_dir)).get(movie_slug)
+        base["downloaded"] = local_info is not None
+        base["local_count"] = 1 if local_info is not None else 0
+        base["rel_path"] = local_info.get("rel_path") if local_info else None
         return base
 
 

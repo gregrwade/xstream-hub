@@ -72,7 +72,13 @@ function PosterThumb({ item }: { item: SearchItem }) {
   );
 }
 
-export function SearchBrowser() {
+import type { LibraryRouteTarget } from "@/components/LibraryBrowser";
+
+export function SearchBrowser({
+  onOpenItem,
+}: {
+  onOpenItem?: (target: LibraryRouteTarget) => void;
+} = {}) {
   const [mediaType, setMediaType] = useState<MediaTypeFilter>("all");
   const [inLibrary, setInLibrary] = useState(false);
   const [queryInput, setQueryInput] = useState("");
@@ -581,12 +587,28 @@ export function SearchBrowser() {
                           id: {item.id}
                         </span>
                       )}
-                      <Button asChild size="sm" variant="outline" className="h-7">
-                        <a href={legacyHref(item)}>
+                      {onOpenItem ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7"
+                          onClick={() =>
+                            onOpenItem({
+                              contentType: isSeries ? "series" : "movie",
+                              key: item.in_library && item.slug ? item.slug : item.id,
+                            })
+                          }
+                        >
                           {item.in_library ? "Open" : "Details"}
-                          <ExternalLink className="size-3" />
-                        </a>
-                      </Button>
+                        </Button>
+                      ) : (
+                        <Button asChild size="sm" variant="outline" className="h-7">
+                          <a href={legacyHref(item)}>
+                            {item.in_library ? "Open" : "Details"}
+                            <ExternalLink className="size-3" />
+                          </a>
+                        </Button>
+                      )}
                     </CardFooter>
                   </Card>
                 );
