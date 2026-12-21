@@ -135,75 +135,54 @@ class TestXstreamServiceAndWeb(unittest.TestCase):
 
                 res_home = client.get("/")
                 self.assertEqual(res_home.status_code, 200)
-                self.assertIn(b"/iptv", res_home.data)
-                self.assertIn(b"/cache/clear", res_home.data)
+                self.assertIn(b'<div id="root"></div>', res_home.data)
 
-                res_iptv = client.get("/iptv")
-                self.assertEqual(res_iptv.status_code, 200)
-                self.assertIn(b"/browse/series", res_iptv.data)
+                # Legacy HTML routes removed
+                self.assertEqual(client.get("/iptv").status_code, 404)
+                self.assertEqual(client.get("/browse/series").status_code, 404)
+                self.assertEqual(client.get("/item/series/301").status_code, 404)
 
-                with self.assertLogs("xstream_util", level="INFO") as cm:
-                    res_cats = client.get("/browse/series")
-                    self.assertEqual(res_cats.status_code, 200)
-                    self.assertIn(b"Sci-Fi", res_cats.data)
-
-                    res_list = client.get("/browse/series/Sci-Fi")
-                    self.assertEqual(res_list.status_code, 200)
-                    self.assertIn(b"The Expanse", res_list.data)
-
-                    res_item = client.get("/item/series/301")
-                    self.assertEqual(res_item.status_code, 200)
-                    self.assertIn(b"S01E01", res_item.data)
-                    self.assertNotIn(b"download.sh", res_item.data)
-
-                joined = "\n".join(cm.output)
-                self.assertIn("[auto] get_categories type=series", joined)
-                self.assertIn("[auto] list_shows type=series category='Sci-Fi'", joined)
-                self.assertIn("[auto] get_metadata type=series id=301", joined)
-                self.assertIn("[auto] get_stream_links type=series id=301", joined)
                 log_file = Path(tmp) / "xstream.log"
                 self.assertTrue(log_file.is_file())
                 log_text = log_file.read_text(encoding="utf-8")
                 self.assertIn("Startup config:", log_text)
-                self.assertIn("--> GET /iptv", log_text)
+                self.assertIn("--> GET /", log_text)
 
-                # Orphan preview, unparseable orphan hiding Add to Library, and staying on '/'
+                # Orphans API: import, bulk import, and delete invalid
                 dl_root = Path(cfg.downloads_dir)
                 dl_root.mkdir(parents=True, exist_ok=True)
                 (dl_root / "Fallout.S01E01.1080p.mkv").write_bytes(b"ep1")
                 (dl_root / "sample.mkv").write_bytes(b"junk")
 
-                res_orphans = client.get("/")
-                self.assertIn(b"fallout/fallout_s01e01.mkv", res_orphans.data)
-                self.assertIn(b"Cannot add to library", res_orphans.data)
+                res_orphans = client.get("/api/orphans")
+                self.assertEqual(res_orphans.status_code, 200)
+                orphans_str = res_orphans.get_data(as_text=True)
+                self.assertIn("fallout/fallout_s01e01.mkv", orphans_str)
 
                 res_add = client.post(
-                    "/orphans/bookmark",
-                    data={"rel_path": "Fallout.S01E01.1080p.mkv", "next": "/"},
+                    "/api/orphans/bookmark",
+                    json={"rel_path": "Fallout.S01E01.1080p.mkv"},
                 )
-                self.assertEqual(res_add.status_code, 303)
-                self.assertTrue(res_add.headers["Location"].endswith("/"))
+                self.assertEqual(res_add.status_code, 200)
                 self.assertTrue((dl_root / "fallout" / "fallout_s01e01.mkv").is_file())
 
-                # Bulk Add All (importable) and Delete All Invalid
                 (dl_root / "Black.Sails.S01E01.mkv").write_bytes(b"ep1")
                 (dl_root / "notes.txt").write_bytes(b"bad")
-                res_bulk_add = client.post("/orphans/bookmark-all", data={"next": "/"})
-                self.assertEqual(res_bulk_add.status_code, 303)
+                res_bulk_add = client.post("/api/orphans/bookmark-all")
+                self.assertEqual(res_bulk_add.status_code, 200)
                 self.assertTrue((dl_root / "black_sails" / "black_sails_s01e01.mkv").is_file())
                 self.assertTrue((dl_root / "sample.mkv").is_file())
                 self.assertTrue((dl_root / "notes.txt").is_file())
 
-                res_bulk_del = client.post("/orphans/delete-invalid", data={"next": "/"})
-                self.assertEqual(res_bulk_del.status_code, 303)
+                res_bulk_del = client.post("/api/orphans/delete-invalid")
+                self.assertEqual(res_bulk_del.status_code, 200)
                 self.assertFalse((dl_root / "sample.mkv").exists())
                 self.assertFalse((dl_root / "notes.txt").exists())
 
-                # Preview & HTTP Range streaming
-                res_prev = client.get("/preview?path=fallout/fallout_s01e01.mkv&next=/")
-                self.assertEqual(res_prev.status_code, 200)
-                self.assertIn(b"<video", res_prev.data)
-                self.assertIn(b"/media/stream?path=fallout/fallout_s01e01.mkv", res_prev.data)
+                # Media info & HTTP Range streaming
+                res_info = client.get("/api/media/info?path=fallout/fallout_s01e01.mkv")
+                self.assertEqual(res_info.status_code, 200)
+                self.assertEqual(res_info.get_json()["filename"], "fallout_s01e01.mkv")
 
                 res_stream = client.get(
                     "/media/stream?path=fallout/fallout_s01e01.mkv&transcode=0",

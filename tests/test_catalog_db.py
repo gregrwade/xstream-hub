@@ -300,12 +300,12 @@ class TestCatalogDB(unittest.TestCase):
 
             app = create_app(svc)
             client = app.test_client()
-            res = client.get("/library/the_expanse?season=1")
+            res = client.get("/api/shows/the_expanse/episodes?season=1")
             self.assertEqual(res.status_code, 200)
-            self.assertIn(b"8.4 / 10", res.data)
-            self.assertIn(b"8.1/10", res.data)
+            payload = res.get_json()
+            self.assertEqual(payload["episodes"][0]["rating"], "8.1")
 
-            # Movie (VOD) rating from catalog/bookmark is also rendered on /library/<slug>
+            # Movie (VOD) rating from catalog/bookmark is returned on /api/movies/<slug>
             svc.catalog_db.replace_catalog(
                 "cache",
                 ContentType.VOD,
@@ -324,9 +324,9 @@ class TestCatalogDB(unittest.TestCase):
                 slug="water_for_elephants",
                 name="Water For Elephants",
             )
-            res_vod = client.get("/library/water_for_elephants")
+            res_vod = client.get("/api/movies/water_for_elephants")
             self.assertEqual(res_vod.status_code, 200)
-            self.assertIn(b"6.9 / 10", res_vod.data)
+            self.assertEqual(res_vod.get_json()["rating"], "6.928")
 
 
 if __name__ == "__main__":

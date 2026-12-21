@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   Clock,
   Download,
-  ExternalLink,
   Film,
   FolderInput,
   HardDrive,
@@ -573,9 +572,6 @@ export function LibraryBrowser({
   if (selected) {
     const item = detailShow ?? detailMovie;
     const isSeries = selected.contentType === "series";
-    const legacyUrl = item?.in_library
-      ? `/library/${encodeURIComponent(item.slug || selected.key)}`
-      : `/item/${isSeries ? "series" : "vod"}/${encodeURIComponent(item?.id || selected.key)}`;
 
     return (
       <div className="space-y-5">
@@ -649,12 +645,6 @@ export function LibraryBrowser({
                   </AlertDialog>
                 </>
               )}
-              <Button asChild variant="outline" size="sm">
-                <a href={legacyUrl}>
-                  Open in Legacy UI
-                  <ExternalLink />
-                </a>
-              </Button>
             </div>
           )}
         </div>

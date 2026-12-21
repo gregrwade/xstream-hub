@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import {
   Download,
-  ExternalLink,
   Library,
   Moon,
   Radio,
@@ -286,12 +285,6 @@ export function App() {
               title={dark ? "Switch to light mode" : "Switch to dark mode"}
             >
               {dark ? <Sun className="size-4" /> : <Moon className="size-4" />}
-            </Button>
-            <Button asChild variant="outline" size="sm" className="h-8">
-              <a href="/">
-                Legacy UI
-                <ExternalLink />
-              </a>
             </Button>
           </div>
         </div>

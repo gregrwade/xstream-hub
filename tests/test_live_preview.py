@@ -112,22 +112,9 @@ class TestLiveStreamPreview(unittest.TestCase):
                 self.assertNotIn("testuser", resp.get_data(as_text=True))
                 self.assertNotIn("testpass", resp.get_data(as_text=True))
 
-                # 2. Item detail page for live shows Watch Live instead of Download
-                item_resp = client.get("/item/live/101")
-                self.assertEqual(item_resp.status_code, 200)
-                item_html = item_resp.get_data(as_text=True)
-                self.assertIn("Watch Live", item_html)
-                self.assertIn(f"/preview?token={tok}", item_html)
-                self.assertNotIn("/downloads/start", item_html)
-
-                # 3. Preview page renders video pointing at /api/streams/<token>
-                prev_resp = client.get(f"/preview?token={tok}")
-                self.assertEqual(prev_resp.status_code, 200)
-                prev_html = prev_resp.get_data(as_text=True)
-                self.assertIn("Live Preview", prev_html)
-                self.assertIn(f"/api/streams/{tok}", prev_html)
-                self.assertNotIn("testuser", prev_html)
-                self.assertNotIn("testpass", prev_html)
+                # 2. Legacy HTML routes removed
+                self.assertEqual(client.get("/item/live/101").status_code, 404)
+                self.assertEqual(client.get(f"/preview?token={tok}").status_code, 404)
 
                 # 4. Token-based stream endpoints invoke ffmpeg and stream video/mp4
                 captured_cmds: list[list[str]] = []
@@ -184,28 +171,13 @@ class TestLiveStreamPreview(unittest.TestCase):
                 app = create_app(svc)
                 client = app.test_client()
 
-                # Local file preview (default vs ?theater=1)
-                file_resp = client.get("/preview?path=sample_movie.mp4")
-                self.assertEqual(file_resp.status_code, 200)
-                file_html = file_resp.get_data(as_text=True)
-                self.assertIn('id="theater-toggle"', file_html)
-                self.assertIn("xstream_theater_mode", file_html)
-                self.assertNotIn('<body class="theater-mode">', file_html)
-
-                file_theater = client.get("/preview?path=sample_movie.mp4&theater=1")
-                self.assertEqual(file_theater.status_code, 200)
-                file_theater_html = file_theater.get_data(as_text=True)
-                self.assertIn('<body class="theater-mode">', file_theater_html)
-                self.assertIn("Exit Theater Mode", file_theater_html)
-
-                # Live preview (?theater=1)
+                # Root SPA serves index.html; legacy /preview HTML route removed
+                root_resp = client.get("/")
+                self.assertEqual(root_resp.status_code, 200)
+                self.assertIn('<div id="root"></div>', root_resp.get_data(as_text=True))
+                self.assertEqual(client.get("/preview?path=sample_movie.mp4").status_code, 404)
                 tok = svc.get_live_stream_details("101")["streams"][0]["token"]
-                live_theater = client.get(f"/preview?token={tok}&theater=1")
-                self.assertEqual(live_theater.status_code, 200)
-                live_html = live_theater.get_data(as_text=True)
-                self.assertIn('<body class="theater-mode">', live_html)
-                self.assertIn('id="theater-toggle"', live_html)
-                self.assertIn("xstream_theater_mode", live_html)
+                self.assertEqual(client.get(f"/preview?token={tok}&theater=1").status_code, 404)
 
     @unittest.skipUnless(HAS_FLASK, "Flask is not installed")
     def test_transcoded_media_preview_and_seek_start(self) -> None:
@@ -243,18 +215,6 @@ class TestLiveStreamPreview(unittest.TestCase):
                     patch("xstream_util.web.shutil.which", side_effect=_fake_which),
                     patch("xstream_util.web.subprocess.run", return_value=_FakeRunResult()),
                 ):
-                    resp = client.get(
-                        "/preview?path=the_expanse/the_expanse_s01e01.mkv&transcode=1&start=120"
-                    )
-                    self.assertEqual(resp.status_code, 200)
-                    html = resp.get_data(as_text=True)
-                    self.assertIn('id="seek-slider"', html)
-                    self.assertIn('max="1800"', html)
-                    self.assertIn("30:00", html)
-                    self.assertIn('data-jump="30"', html)
-                    self.assertIn('data-jump="-30"', html)
-                    self.assertIn("&amp;start=120.0", html)
-
                     info_resp = client.get(
                         "/api/media/info?path=the_expanse/the_expanse_s01e01.mkv&transcode=1"
                     )

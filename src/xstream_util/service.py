@@ -1731,6 +1731,8 @@ class XstreamService:
         base = dict(lib) if lib is not None else dict(primary)
         if "cast_text" in base:
             base["cast"] = base.pop("cast_text")
+        if not base.get("rating") and primary.get("rating"):
+            base["rating"] = primary["rating"]
         base["id"] = str(primary.get("provider_item_id") or base.get("slug") or id_or_slug)
         movie_slug = str(base.get("slug") or canonical_slug(str(base.get("name") or id_or_slug)))
         base["slug"] = movie_slug

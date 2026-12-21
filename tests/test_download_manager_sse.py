@@ -35,18 +35,14 @@ class TestDownloadManagerSSE(unittest.TestCase):
                 app = create_app(svc)
                 client = app.test_client()
 
-                # 1. /downloads-v2 page renders and wires EventSource to /api/v1/events
-                page_resp = client.get("/downloads-v2")
-                self.assertEqual(page_resp.status_code, 200)
-                html = page_resp.get_data(as_text=True)
-                self.assertIn("Download Manager", html)
-                self.assertIn("/api/v1/events?topics=downloads", html)
-                self.assertIn("addEventListener('downloads'", html)
+                # 1. Root URL serves the SPA and /app redirects to /
+                root_resp = client.get("/")
+                self.assertEqual(root_resp.status_code, 200)
+                self.assertIn('<div id="root"></div>', root_resp.get_data(as_text=True))
 
-                # 2. /downloads links to /downloads-v2
-                legacy_resp = client.get("/downloads")
-                self.assertEqual(legacy_resp.status_code, 200)
-                self.assertIn("/downloads-v2", legacy_resp.get_data(as_text=True))
+                # Legacy HTML routes removed
+                self.assertEqual(client.get("/downloads-v2").status_code, 404)
+                self.assertEqual(client.get("/downloads").status_code, 404)
 
                 # 3. /api/v1/events?topics=downloads&once=1 emits SSE frame with enriched job data
                 fake_jobs = [
@@ -94,14 +90,14 @@ class TestDownloadManagerSSE(unittest.TestCase):
                     m_dis.assert_called_once_with("abc123")
                     m_del.assert_called_once_with("abc123")
 
-                # 6. SPA static serving at /app and /app/
+                # 6. Legacy /app and /app/ redirect to root /
                 redir_resp = client.get("/app")
                 self.assertEqual(redir_resp.status_code, 302)
-                self.assertTrue(redir_resp.headers["Location"].endswith("/app/"))
+                self.assertTrue(redir_resp.headers["Location"].endswith("/"))
 
                 spa_resp = client.get("/app/")
-                self.assertEqual(spa_resp.status_code, 200)
-                self.assertIn('<div id="root"></div>', spa_resp.get_data(as_text=True))
+                self.assertEqual(spa_resp.status_code, 302)
+                self.assertTrue(spa_resp.headers["Location"].endswith("/"))
 
 
 if __name__ == "__main__":
