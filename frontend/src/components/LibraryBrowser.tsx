@@ -1,21 +1,27 @@
 import { useEffect, useState } from "react";
 import {
   ArrowLeft,
+  BookmarkMinus,
+  BookmarkPlus,
   Calendar,
   CheckCircle2,
   Clock,
+  Download,
   ExternalLink,
   Film,
+  FolderInput,
   HardDrive,
   Library,
   Play,
   Search,
   Star,
+  Trash2,
   Tv,
 } from "lucide-react";
 import type {
   EpisodeItem,
   LibraryEpisodeSearchResponse,
+  OrphansResponse,
   SearchItem,
   SearchResponse,
   ShowDetailsResponse,
@@ -23,6 +29,17 @@ import type {
 } from "@/lib/types";
 import { coverProxyUrl } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -39,7 +56,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 type LibTypeFilter = "all" | "series" | "movie";
-type SearchMode = "titles" | "episodes";
+type SearchMode = "titles" | "episodes" | "orphans";
 
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -106,6 +123,9 @@ export function LibraryBrowser({
   const [libData, setLibData] = useState<SearchResponse | null>(null);
   const [epSearchData, setEpSearchData] =
     useState<LibraryEpisodeSearchResponse | null>(null);
+  const [orphansData, setOrphansData] = useState<OrphansResponse | null>(null);
+  const [orphansBusy, setOrphansBusy] = useState<string | null>(null);
+  const [orphansRefresh, setOrphansRefresh] = useState(0);
   const [listLoading, setListLoading] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
 
@@ -119,6 +139,209 @@ export function LibraryBrowser({
   const [detailLoading, setDetailLoading] = useState(false);
   const [epLoading, setEpLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+
+  async function queueDownload(
+    contentType: "series" | "vod",
+    itemId: string,
+    season?: number,
+    episode?: number,
+    busyKey?: string
+  ) {
+    setActionMsg(null);
+    setDetailError(null);
+    setActionBusy(busyKey ?? itemId);
+    try {
+      const qs = new URLSearchParams({ type: contentType, id: itemId });
+      if (season != null) qs.set("season", String(season));
+      if (episode != null) qs.set("episode", String(episode));
+      const linkRes = await fetch(`/api/links?${qs.toString()}`);
+      const linkBody = (await linkRes.json().catch(() => ({}))) as {
+        links?: { token: string; slug_filename: string }[];
+        error?: string;
+      };
+      if (!linkRes.ok || !linkBody.links?.length) {
+        throw new Error(linkBody.error || "No stream links available");
+      }
+      const chosen = linkBody.links[0];
+      const dlRes = await fetch("/api/v1/downloads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: chosen.token }),
+      });
+      const dlBody = (await dlRes.json().catch(() => ({}))) as {
+        error?: string;
+        slug_filename?: string;
+      };
+      if (!dlRes.ok) throw new Error(dlBody.error || `HTTP ${dlRes.status}`);
+      setActionMsg(`Queued download: ${dlBody.slug_filename || chosen.slug_filename}`);
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function queueSeasonDownload(showId: string, seasonNum: number) {
+    const missing = episodes.filter((ep) => !ep.downloaded);
+    if (!missing.length) {
+      setActionMsg(`Season ${seasonNum} is already completely downloaded.`);
+      return;
+    }
+    setActionMsg(null);
+    setDetailError(null);
+    setActionBusy(`season:${seasonNum}`);
+    let queued = 0;
+    let failed = 0;
+    try {
+      for (const ep of missing) {
+        try {
+          const qs = new URLSearchParams({
+            type: "series",
+            id: showId,
+            season: String(ep.season_num),
+            episode: String(ep.episode_num),
+          });
+          const linkRes = await fetch(`/api/links?${qs.toString()}`);
+          const linkBody = (await linkRes.json().catch(() => ({}))) as {
+            links?: { token: string }[];
+          };
+          if (!linkRes.ok || !linkBody.links?.length) {
+            failed += 1;
+            continue;
+          }
+          const dlRes = await fetch("/api/v1/downloads", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: linkBody.links[0].token }),
+          });
+          if (dlRes.ok) queued += 1;
+          else failed += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      setActionMsg(
+        failed > 0
+          ? `Queued ${queued} episode(s) for Season ${seasonNum} (${failed} failed).`
+          : `Queued ${queued} episode(s) for Season ${seasonNum}.`
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function deleteMediaFile(
+    itemSlug: string,
+    isSeries: boolean,
+    ep?: EpisodeItem
+  ) {
+    setDetailError(null);
+    setActionMsg(null);
+    const key = ep ? `del:${ep.season_num}:${ep.episode_num}` : `del:${itemSlug}`;
+    setActionBusy(key);
+    try {
+      const res = await fetch(`/api/media/${encodeURIComponent(itemSlug)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (isSeries && ep) {
+        setEpisodes((prev) =>
+          prev.map((e) =>
+            e.season_num === ep.season_num && e.episode_num === ep.episode_num
+              ? { ...e, downloaded: false, rel_path: null }
+              : e
+          )
+        );
+        setDetailShow((prev) =>
+          prev
+            ? {
+                ...prev,
+                local_count: Math.max(0, (prev.local_count ?? 1) - 1),
+                downloaded: Math.max(0, (prev.local_count ?? 1) - 1) > 0,
+              }
+            : prev
+        );
+      } else {
+        setDetailMovie((prev) =>
+          prev
+            ? { ...prev, downloaded: false, local_count: 0, rel_path: null }
+            : prev
+        );
+      }
+      setActionMsg(`Deleted local file for ${itemSlug}.`);
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function toggleBookmark(item: SearchItem, isSeries: boolean) {
+    setDetailError(null);
+    setActionMsg(null);
+    setActionBusy("bookmark");
+    try {
+      if (item.in_library) {
+        const res = await fetch(
+          `/api/library/${encodeURIComponent(item.slug || selected!.key)}`,
+          { method: "DELETE" }
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (isSeries) {
+          setDetailShow((prev) => (prev ? { ...prev, in_library: false } : prev));
+        } else {
+          setDetailMovie((prev) => (prev ? { ...prev, in_library: false } : prev));
+        }
+        setActionMsg("Removed from Media Library.");
+      } else {
+        const res = await fetch("/api/library/bookmark", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            content_type: isSeries ? "series" : "vod",
+            item_id: item.id,
+          }),
+        });
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+        if (isSeries) {
+          setDetailShow((prev) => (prev ? { ...prev, in_library: true } : prev));
+        } else {
+          setDetailMovie((prev) => (prev ? { ...prev, in_library: true } : prev));
+        }
+        setActionMsg("Added to Media Library.");
+      }
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function runOrphanAction(
+    url: string,
+    body?: Record<string, string>,
+    busyKey?: string
+  ) {
+    setListError(null);
+    setOrphansBusy(busyKey ?? url);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: body ? { "Content-Type": "application/json" } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setOrphansRefresh((n) => n + 1);
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOrphansBusy(null);
+    }
+  }
 
   useEffect(() => {
     const t = window.setTimeout(() => setQuery(queryInput.trim()), 250);
@@ -209,6 +432,39 @@ export function LibraryBrowser({
       cancelled = true;
     };
   }, [selected, searchMode, query]);
+
+  // Fetch orphaned media files
+  useEffect(() => {
+    if (selected || searchMode !== "orphans") return;
+    let cancelled = false;
+    setListLoading(true);
+    setListError(null);
+
+    fetch("/api/orphans")
+      .then(async (res) => {
+        const body = (await res.json().catch(() => ({}))) as OrphansResponse & {
+          error?: string;
+        };
+        if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+        return body;
+      })
+      .then((payload) => {
+        if (!cancelled) setOrphansData(payload);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setListError(err instanceof Error ? err.message : String(err));
+          setOrphansData(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setListLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selected, searchMode, orphansRefresh]);
 
   // Fetch selected show or movie details
   useEffect(() => {
@@ -330,15 +586,68 @@ export function LibraryBrowser({
           </Button>
           {item && (
             <div className="flex flex-wrap gap-2">
-              {!isSeries && item.downloaded && item.rel_path && (
-                <Button asChild size="sm">
-                  <a
-                    href={`/preview?path=${encodeURIComponent(item.rel_path)}&next=${encodeURIComponent(`/app/#/library/movie/${item.slug || selected.key}`)}`}
-                  >
-                    <Play />
-                    Preview Movie
-                  </a>
+              <Button
+                variant={item.in_library ? "outline" : "secondary"}
+                size="sm"
+                disabled={actionBusy === "bookmark"}
+                onClick={() => toggleBookmark(item, isSeries)}
+              >
+                {item.in_library ? <BookmarkMinus /> : <BookmarkPlus />}
+                {item.in_library ? "Remove from Library" : "Add to Library"}
+              </Button>
+              {!isSeries && item.id && (
+                <Button
+                  size="sm"
+                  variant={item.downloaded ? "outline" : "default"}
+                  disabled={actionBusy === `movie:${item.id}`}
+                  onClick={() =>
+                    queueDownload("vod", item.id, undefined, undefined, `movie:${item.id}`)
+                  }
+                >
+                  <Download />
+                  {item.downloaded ? "Re-download" : "Download Movie"}
                 </Button>
+              )}
+              {!isSeries && item.downloaded && item.rel_path && (
+                <>
+                  <Button asChild size="sm">
+                    <a
+                      href={`#/preview?path=${encodeURIComponent(item.rel_path)}&next=${encodeURIComponent(`#/library/movie/${item.slug || selected.key}`)}`}
+                    >
+                      <Play />
+                      Preview Movie
+                    </a>
+                  </Button>
+                  <AlertDialog>
+                    <AlertDialogTrigger asChild>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        disabled={actionBusy === `del:${item.slug}`}
+                      >
+                        <Trash2 />
+                        Delete File
+                      </Button>
+                    </AlertDialogTrigger>
+                    <AlertDialogContent>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>Delete movie file?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                          Permanently delete the local file for{" "}
+                          <strong>{item.name}</strong> from disk?
+                        </AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel>Cancel</AlertDialogCancel>
+                        <AlertDialogAction
+                          onClick={() => deleteMediaFile(item.slug, false)}
+                        >
+                          Delete File
+                        </AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
+                </>
               )}
               <Button asChild variant="outline" size="sm">
                 <a href={legacyUrl}>
@@ -349,6 +658,17 @@ export function LibraryBrowser({
             </div>
           )}
         </div>
+
+        {actionMsg && (
+          <Alert>
+            <div>
+              <AlertTitle>{actionMsg}</AlertTitle>
+            </div>
+            <Button asChild size="sm" variant="outline" className="h-7">
+              <a href="#/downloads">View Downloads</a>
+            </Button>
+          </Alert>
+        )}
 
         {detailError && (
           <Alert variant="destructive">
@@ -468,9 +788,29 @@ export function LibraryBrowser({
               {isSeries && detailShow && (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-lg font-semibold tracking-tight">
-                      Episodes
-                    </h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-lg font-semibold tracking-tight">
+                        Episodes
+                      </h2>
+                      {detailShow.id &&
+                        activeSeason !== null &&
+                        episodes.some((ep) => !ep.downloaded) && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-7 text-xs"
+                            disabled={actionBusy === `season:${activeSeason}`}
+                            onClick={() =>
+                              queueSeasonDownload(detailShow.id, activeSeason)
+                            }
+                          >
+                            <Download className="size-3.5" />
+                            {actionBusy === `season:${activeSeason}`
+                              ? "Queueing..."
+                              : `Download Season ${activeSeason} (${episodes.filter((ep) => !ep.downloaded).length})`}
+                          </Button>
+                        )}
+                    </div>
                     {detailShow.seasons.length > 0 && (
                       <Tabs
                         value={String(activeSeason ?? "")}
@@ -542,13 +882,82 @@ export function LibraryBrowser({
                                 </Badge>
                               )}
                               {ep.downloaded && ep.rel_path && (
-                                <Button asChild size="sm" className="h-6 px-2 text-xs">
-                                  <a
-                                    href={`/preview?path=${encodeURIComponent(ep.rel_path)}&next=${encodeURIComponent(`/app/#/library/series/${detailShow.slug}?season=${ep.season_num}`)}`}
-                                  >
-                                    <Play className="size-3" />
-                                    Preview
-                                  </a>
+                                <>
+                                  <Button asChild size="sm" className="h-6 px-2 text-xs">
+                                    <a
+                                      href={`#/preview?path=${encodeURIComponent(ep.rel_path)}&next=${encodeURIComponent(`#/library/series/${detailShow.slug}?season=${ep.season_num}`)}`}
+                                    >
+                                      <Play className="size-3" />
+                                      Preview
+                                    </a>
+                                  </Button>
+                                  <AlertDialog>
+                                    <AlertDialogTrigger asChild>
+                                      <Button
+                                        size="sm"
+                                        variant="destructive"
+                                        className="h-6 px-2 text-xs"
+                                        disabled={
+                                          actionBusy ===
+                                          `del:${ep.season_num}:${ep.episode_num}`
+                                        }
+                                      >
+                                        <Trash2 className="size-3" />
+                                        Delete
+                                      </Button>
+                                    </AlertDialogTrigger>
+                                    <AlertDialogContent>
+                                      <AlertDialogHeader>
+                                        <AlertDialogTitle>
+                                          Delete episode file?
+                                        </AlertDialogTitle>
+                                        <AlertDialogDescription>
+                                          Permanently delete{" "}
+                                          <code className="rounded bg-muted px-1 py-0.5 text-xs">
+                                            {`${detailShow.slug}_s${pad2(ep.season_num)}e${pad2(ep.episode_num)}`}
+                                          </code>{" "}
+                                          from disk?
+                                        </AlertDialogDescription>
+                                      </AlertDialogHeader>
+                                      <AlertDialogFooter>
+                                        <AlertDialogCancel>Cancel</AlertDialogCancel>
+                                        <AlertDialogAction
+                                          onClick={() =>
+                                            deleteMediaFile(
+                                              `${detailShow.slug}_s${pad2(ep.season_num)}e${pad2(ep.episode_num)}`,
+                                              true,
+                                              ep
+                                            )
+                                          }
+                                        >
+                                          Delete
+                                        </AlertDialogAction>
+                                      </AlertDialogFooter>
+                                    </AlertDialogContent>
+                                  </AlertDialog>
+                                </>
+                              )}
+                              {detailShow.id && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 px-2 text-xs"
+                                  disabled={
+                                    actionBusy ===
+                                    `ep:${ep.season_num}:${ep.episode_num}`
+                                  }
+                                  onClick={() =>
+                                    queueDownload(
+                                      "series",
+                                      detailShow.id,
+                                      ep.season_num,
+                                      ep.episode_num,
+                                      `ep:${ep.season_num}:${ep.episode_num}`
+                                    )
+                                  }
+                                >
+                                  <Download className="size-3" />
+                                  {ep.downloaded ? "Re-dl" : "Download"}
                                 </Button>
                               )}
                             </div>
@@ -610,23 +1019,26 @@ export function LibraryBrowser({
           <TabsList>
             <TabsTrigger value="titles">Titles</TabsTrigger>
             <TabsTrigger value="episodes">Episode Search</TabsTrigger>
+            <TabsTrigger value="orphans">Orphans</TabsTrigger>
           </TabsList>
         </Tabs>
 
-        <div className="relative min-w-[200px] flex-1">
-          <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
-          <Input
-            type="search"
-            value={queryInput}
-            onChange={(e) => setQueryInput(e.target.value)}
-            placeholder={
-              searchMode === "episodes"
-                ? "Search episode titles or plots (min 2 chars)..."
-                : "Filter library titles..."
-            }
-            className="pl-8"
-          />
-        </div>
+        {searchMode !== "orphans" && (
+          <div className="relative min-w-[200px] flex-1">
+            <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
+            <Input
+              type="search"
+              value={queryInput}
+              onChange={(e) => setQueryInput(e.target.value)}
+              placeholder={
+                searchMode === "episodes"
+                  ? "Search episode titles or plots (min 2 chars)..."
+                  : "Filter library titles..."
+              }
+              className="pl-8"
+            />
+          </div>
+        )}
 
         {searchMode === "titles" && (
           <>
@@ -664,7 +1076,173 @@ export function LibraryBrowser({
         </Alert>
       )}
 
-      {searchMode === "episodes" ? (
+      {searchMode === "orphans" ? (
+        listLoading ? (
+          <div className="grid gap-2.5">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <Card key={i}>
+                <CardContent className="space-y-2 py-4">
+                  <Skeleton className="h-4 w-1/2" />
+                  <Skeleton className="h-3 w-1/3" />
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        ) : !orphansData || orphansData.items.length === 0 ? (
+          <Card>
+            <CardContent className="py-10 text-center">
+              <HardDrive className="mx-auto mb-2 size-8 text-muted-foreground/50" />
+              <p className="text-sm font-medium">No orphaned files</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Every downloaded file is linked to your Media Library.
+              </p>
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">
+                <strong className="text-foreground">
+                  {orphansData.total}
+                </strong>{" "}
+                orphaned file{orphansData.total === 1 ? "" : "s"}
+              </span>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-7 text-xs"
+                  disabled={orphansBusy !== null}
+                  onClick={() => runOrphanAction("/api/orphans/bookmark-all")}
+                >
+                  <FolderInput className="size-3.5" />
+                  Import All Valid
+                </Button>
+                <AlertDialog>
+                  <AlertDialogTrigger asChild>
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      className="h-7 text-xs"
+                      disabled={orphansBusy !== null}
+                    >
+                      <Trash2 className="size-3.5" />
+                      Delete Invalid
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>Delete invalid orphans?</AlertDialogTitle>
+                      <AlertDialogDescription>
+                        This permanently deletes all non-importable orphaned files
+                        from disk.
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>Cancel</AlertDialogCancel>
+                      <AlertDialogAction
+                        onClick={() =>
+                          runOrphanAction("/api/orphans/delete-invalid")
+                        }
+                      >
+                        Delete Invalid
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              </div>
+            </div>
+
+            <div className="grid gap-2.5">
+              {orphansData.items.map((o) => (
+                <Card key={o.rel_path}>
+                  <CardHeader className="flex-row flex-wrap items-start justify-between gap-2 pb-2">
+                    <div className="min-w-0">
+                      <CardTitle className="break-all font-mono text-xs">
+                        {o.rel_path}
+                      </CardTitle>
+                      <CardDescription className="mt-1 text-xs">
+                        {o.can_import
+                          ? `Detected: ${o.guessed_type || o.content_type || "media"} → ${o.proposed_rel_path || o.show_slug}`
+                          : o.reason || "Unrecognized filename"}
+                      </CardDescription>
+                    </div>
+                    <Badge variant={o.can_import ? "success" : "warning"}>
+                      {o.can_import ? "Importable" : "Invalid"}
+                    </Badge>
+                  </CardHeader>
+                  <CardFooter className="flex-wrap gap-2 pt-0 pb-4">
+                    <Button asChild size="sm" variant="outline" className="h-7 text-xs">
+                      <a
+                        href={`#/preview?path=${encodeURIComponent(o.rel_path)}&next=${encodeURIComponent("#/library")}`}
+                      >
+                        <Play className="size-3" />
+                        Preview
+                      </a>
+                    </Button>
+                    {o.can_import && (
+                      <Button
+                        size="sm"
+                        className="h-7 text-xs"
+                        disabled={orphansBusy === o.rel_path}
+                        onClick={() =>
+                          runOrphanAction(
+                            "/api/orphans/bookmark",
+                            { rel_path: o.rel_path },
+                            o.rel_path
+                          )
+                        }
+                      >
+                        <FolderInput className="size-3" />
+                        Import
+                      </Button>
+                    )}
+                    <AlertDialog>
+                      <AlertDialogTrigger asChild>
+                        <Button
+                          size="sm"
+                          variant="destructive"
+                          className="h-7 text-xs"
+                          disabled={orphansBusy === o.rel_path}
+                        >
+                          <Trash2 className="size-3" />
+                          Delete
+                        </Button>
+                      </AlertDialogTrigger>
+                      <AlertDialogContent>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle>Delete orphaned file?</AlertDialogTitle>
+                          <AlertDialogDescription>
+                            Permanently delete{" "}
+                            <code className="rounded bg-muted px-1 py-0.5 text-xs">
+                              {o.rel_path}
+                            </code>{" "}
+                            from disk?
+                          </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                          <AlertDialogCancel>Cancel</AlertDialogCancel>
+                          <AlertDialogAction
+                            onClick={() =>
+                              runOrphanAction(
+                                "/api/orphans/delete",
+                                { rel_path: o.rel_path },
+                                o.rel_path
+                              )
+                            }
+                          >
+                            Delete
+                          </AlertDialogAction>
+                        </AlertDialogFooter>
+                      </AlertDialogContent>
+                    </AlertDialog>
+                  </CardFooter>
+                </Card>
+              ))}
+            </div>
+          </div>
+        )
+      ) : searchMode === "episodes" ? (
         query.length < 2 ? (
           <Card>
             <CardContent className="py-12 text-center">
