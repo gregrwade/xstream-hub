@@ -499,8 +499,17 @@ export function LiveBrowser({
                 return (
                   <Card
                     key={ch.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onSelectChannel(ch.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelectChannel(ch.id);
+                      }
+                    }}
                     className={cn(
-                      "justify-between transition-colors hover:border-ring/50",
+                      "cursor-pointer justify-between transition-colors hover:border-ring/60 hover:bg-accent/30",
                       isPlaying && "border-primary"
                     )}
                   >

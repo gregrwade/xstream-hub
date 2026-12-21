@@ -560,7 +560,30 @@ export function SearchBrowser({
                 return (
                   <Card
                     key={`${item.content_type}:${item.id}:${item.slug}`}
-                    className="justify-between transition-colors hover:border-ring/50"
+                    role={onOpenItem ? "button" : undefined}
+                    tabIndex={onOpenItem ? 0 : undefined}
+                    onClick={() => {
+                      if (onOpenItem) {
+                        onOpenItem({
+                          contentType: isSeries ? "series" : "movie",
+                          key: item.in_library && item.slug ? item.slug : item.id,
+                        });
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (onOpenItem && (e.key === "Enter" || e.key === " ")) {
+                        e.preventDefault();
+                        onOpenItem({
+                          contentType: isSeries ? "series" : "movie",
+                          key: item.in_library && item.slug ? item.slug : item.id,
+                        });
+                      }
+                    }}
+                    className={
+                      onOpenItem
+                        ? "cursor-pointer justify-between transition-colors hover:border-ring/60 hover:bg-accent/30"
+                        : "justify-between transition-colors hover:border-ring/50"
+                    }
                   >
                     <CardHeader className="pb-2">
                       <div className="flex items-start gap-3">
@@ -624,7 +647,10 @@ export function SearchBrowser({
                           variant="secondary"
                           className="h-7 text-xs"
                           disabled={bookmarkingId === `${item.content_type}:${item.id}`}
-                          onClick={() => bookmarkItem(item)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            bookmarkItem(item);
+                          }}
                         >
                           <BookmarkPlus className="size-3" />
                           {bookmarkingId === `${item.content_type}:${item.id}`

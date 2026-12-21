@@ -1274,7 +1274,32 @@ export function LibraryBrowser({
                 return (
                   <Card
                     key={`${showSlug}:${hit.season_num}:${hit.episode_num}:${idx}`}
-                    className="transition-colors hover:border-ring/50"
+                    role={showSlug ? "button" : undefined}
+                    tabIndex={showSlug ? 0 : undefined}
+                    onClick={() => {
+                      if (showSlug) {
+                        onSelect({
+                          contentType: "series",
+                          key: showSlug,
+                          season: hit.season_num,
+                        });
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (showSlug && (e.key === "Enter" || e.key === " ")) {
+                        e.preventDefault();
+                        onSelect({
+                          contentType: "series",
+                          key: showSlug,
+                          season: hit.season_num,
+                        });
+                      }
+                    }}
+                    className={
+                      showSlug
+                        ? "cursor-pointer transition-colors hover:border-ring/60 hover:bg-accent/30"
+                        : "transition-colors hover:border-ring/50"
+                    }
                   >
                     <CardHeader className="flex-row items-start justify-between gap-3 pb-2">
                       <div className="min-w-0">
@@ -1359,7 +1384,24 @@ export function LibraryBrowser({
                 return (
                   <Card
                     key={`${item.content_type}:${item.slug}`}
-                    className="justify-between transition-colors hover:border-ring/50"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() =>
+                      onSelect({
+                        contentType: isSeries ? "series" : "movie",
+                        key: item.slug || item.id,
+                      })
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelect({
+                          contentType: isSeries ? "series" : "movie",
+                          key: item.slug || item.id,
+                        });
+                      }
+                    }}
+                    className="cursor-pointer justify-between transition-colors hover:border-ring/60 hover:bg-accent/30"
                   >
                     <CardHeader className="pb-2">
                       <div className="flex items-start gap-3">
