@@ -1,13 +1,24 @@
-FUTURE ISSUES
+VERSION 1.0 (initial release)
 - add intelligence to stop multiple shows showing up in media library
   - e.g. expanse and expanse 4k, and any number of other filename additions
   - study existing examples from media library and streaming service
-
-- add a config editor screen and operation without manually editing a config file
-- add multiple services support, and set preference for default, and for downloading
 - add a way to login and limit to specific users by name or email address
+- add external access to the home network (reverse proxy, gui, etc)
+- add auto pause of downloads when playing back a stream
 
-FUTURE AI
+VERSION 1.1 (add subscription and scheduling)
+- add notifications via gmail and/or github
+- add series and season subscription buttons
+- add background discovery of new episodes
+- add multiple stream support
+  - which stream have the currently desired show?
+  - which is the best quality?
+  - auto pause downloads feature continues if downloader's service must be used for the requested stream.
+
+VERSION 1.2 (add gui based configuration)
+- add a config editor screen and operation without manually editing a config file
+
+VERSION 1.3 (future ai playground)
 - investigate MCP servers
 - ai-agent work
   - list my shows
