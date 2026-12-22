@@ -1,4 +1,10 @@
 VERSION 1.0 (initial release)
+- add ability to exclude certain categories (intended to hide adult content)
+  - add shows falling under that category must be exluded
+  - add a magic way to unlock the functionality for now
+  - is there an adult content flag already present in media?
+  - a config value configurations this exclusion or not
+
 - add intelligence to stop multiple shows showing up in media library
   - only begin this task after generating a plan and having it approved!
   - e.g. expanse and expanse 4k, and any number of other filename additions
@@ -33,7 +39,9 @@ VERSION 1.3 (future ai playground)
 - ask requests like "please download the missing seasons of the expanse".
 
 IDEAS
-- add optional LRU concept - use no more than X gigabytes of download space. user marks shows/series as "important" to prevent deletion.
+- add optional LRU concept
+  - use no more than X gigabytes of download space. 
+  - user marks shows/series as "important" to prevent deletion.
   - add a page showing the visual representation of disk usage and what can be deleted.
 
 DONE
