@@ -1,6 +1,7 @@
 export type DownloadStatus =
   | "queued"
   | "downloading"
+  | "paused"
   | "completed"
   | "cancelled"
   | "failed"
@@ -24,6 +25,7 @@ export interface DownloadJob {
   show_slug?: string;
   rel_path?: string;
   in_library?: boolean;
+  pause_reason?: string | null;
   error?: string | null;
 }
 

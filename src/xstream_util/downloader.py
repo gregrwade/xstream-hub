@@ -30,6 +30,15 @@ PROGRESS_FLUSH_INTERVAL = 0.25
 DEFAULT_USER_AGENT = "xstream-util/0.1.0"
 _SLUG_FILENAME_RE = re.compile(r"^[a-z0-9][a-z0-9_]*(?:\.[a-z0-9]+)?$")
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
+STREAM_PAUSE_REASON = "stream"
+STREAM_RESUME_COOLDOWN_SECONDS = 5.0
+PAUSE_WAIT_TIMEOUT_SECONDS = 5.0
+ACTIVE_STREAMS_DIR_NAME = ".active_streams"
+STREAM_COOLDOWN_FILE = ".stream_cooldown"
+
+
+class _StreamPausedError(Exception):
+    """Raised inside a download worker when preempted by an active stream."""
 
 
 @dataclass(frozen=True)
@@ -130,6 +139,8 @@ def download_file(
     timeout: int = 30,
     on_progress: Callable[[int, int, int | None, bool], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
+    should_pause: Callable[[], bool] | None = None,
+    set_read_interruptible: Callable[[bool], None] | None = None,
 ) -> DownloadResult:
     """Download url to dest_path, resuming with HTTP Range if dest_path exists."""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,7 +154,16 @@ def download_file(
 
     request = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        if should_pause and should_pause():
+            raise _StreamPausedError("Download paused for active stream")
+        if set_read_interruptible:
+            set_read_interruptible(True)
+        try:
+            response_ctx = urllib.request.urlopen(request, timeout=timeout)
+        finally:
+            if set_read_interruptible:
+                set_read_interruptible(False)
+        with response_ctx as response:
             status = getattr(response, "status", 200)
             if existing_size > 0 and status == 206:
                 mode = "ab"
@@ -165,7 +185,15 @@ def download_file(
                 while True:
                     if should_cancel and should_cancel():
                         raise InterruptedError("Download cancelled")
-                    chunk = response.read(CHUNK_SIZE)
+                    if should_pause and should_pause():
+                        raise _StreamPausedError("Download paused for active stream")
+                    if set_read_interruptible:
+                        set_read_interruptible(True)
+                    try:
+                        chunk = response.read(CHUNK_SIZE)
+                    finally:
+                        if set_read_interruptible:
+                            set_read_interruptible(False)
                     if not chunk:
                         break
                     fh.write(chunk)
@@ -279,6 +307,139 @@ def _is_pid_alive(pid: int | None) -> bool:
     return True
 
 
+def _streams_dir(state_dir: Path) -> Path:
+    return state_dir / ACTIVE_STREAMS_DIR_NAME
+
+
+def _cooldown_file(state_dir: Path) -> Path:
+    return state_dir / STREAM_COOLDOWN_FILE
+
+
+def has_active_stream(state_dir: Path, *, include_cooldown: bool = True) -> bool:
+    """Return True if any live remote stream lease (or post-stream cooldown) is active."""
+    streams_dir = _streams_dir(state_dir)
+    if streams_dir.is_dir():
+        for lease_file in streams_dir.glob("*.json"):
+            try:
+                lease = _read_job(lease_file)
+            except FileNotFoundError:
+                continue
+            except (OSError, json.JSONDecodeError):
+                lease_file.unlink(missing_ok=True)
+                continue
+            pid = lease.get("pid")
+            if _is_pid_alive(int(pid) if pid is not None else None):
+                return True
+            lease_file.unlink(missing_ok=True)
+
+    if include_cooldown:
+        cd_file = _cooldown_file(state_dir)
+        if cd_file.is_file():
+            try:
+                until_ts = float(cd_file.read_text(encoding="utf-8").strip())
+                if time.time() < until_ts:
+                    return True
+                cd_file.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                cd_file.unlink(missing_ok=True)
+    return False
+
+
+def acquire_stream_lease(state_dir: Path, token: str = "") -> str:
+    """Register an active remote stream lease so downloads yield the provider."""
+    streams_dir = _streams_dir(state_dir)
+    streams_dir.mkdir(parents=True, exist_ok=True)
+    stream_id = uuid.uuid4().hex[:12]
+    lease_file = streams_dir / f"{stream_id}.json"
+    _write_job(
+        lease_file,
+        {
+            "stream_id": stream_id,
+            "pid": os.getpid(),
+            "token": token,
+            "started_at": _utc_now_iso(),
+        },
+    )
+    _cooldown_file(state_dir).unlink(missing_ok=True)
+    return stream_id
+
+
+def release_stream_lease(
+    state_dir: Path,
+    stream_id: str,
+    cooldown_seconds: float | None = None,
+) -> None:
+    """Release an active stream lease and start a brief resume cooldown if idle."""
+    lease_file = _streams_dir(state_dir) / f"{stream_id}.json"
+    lease_file.unlink(missing_ok=True)
+    effective_cooldown = (
+        STREAM_RESUME_COOLDOWN_SECONDS
+        if cooldown_seconds is None
+        else max(0.0, cooldown_seconds)
+    )
+    if effective_cooldown > 0 and not has_active_stream(
+        state_dir, include_cooldown=False
+    ):
+        cd_file = _cooldown_file(state_dir)
+        try:
+            cd_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file = cd_file.with_suffix(".tmp")
+            tmp_file.write_text(
+                f"{time.time() + effective_cooldown:.6f}\n",
+                encoding="utf-8",
+            )
+            tmp_file.replace(cd_file)
+        except OSError:
+            pass
+
+
+def pause_active_downloads_for_stream(
+    state_dir: Path,
+    timeout: float = PAUSE_WAIT_TIMEOUT_SECONDS,
+) -> list[str]:
+    """Signal active downloading workers to pause and wait until the lock is released."""
+    if not state_dir.is_dir():
+        return []
+
+    paused_tokens: list[str] = []
+    for job_file in sorted(state_dir.glob("*.json")):
+        try:
+            job = _read_job(job_file)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if job.get("status") != "downloading":
+            continue
+        pid = job.get("pid")
+        token = str(job.get("token") or job_file.stem)
+        paused_tokens.append(token)
+        if _is_pid_alive(int(pid) if pid is not None else None):
+            try:
+                os.kill(int(pid), signal.SIGUSR1)
+            except OSError:
+                pass
+
+    if not paused_tokens:
+        return []
+
+    lock_file = state_dir / ".download.lock"
+    deadline = time.monotonic() + max(0.1, timeout)
+    while time.monotonic() < deadline:
+        # Check lock release: once we can acquire .download.lock, no worker holds the provider.
+        try:
+            with lock_file.open("a+", encoding="utf-8") as lock_fd:
+                try:
+                    fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+                    return paused_tokens
+                except BlockingIOError:
+                    pass
+        except OSError:
+            pass
+        time.sleep(0.05)
+
+    return paused_tokens
+
+
 def start_async_download(
     state_dir: Path,
     url: str,
@@ -352,20 +513,27 @@ def list_download_jobs(state_dir: Path, *, include_dismissed: bool = False) -> l
                 continue
             if not include_dismissed and job.get("dismissed"):
                 continue
-            if job.get("status") in ("queued", "downloading") and not _is_pid_alive(job.get("pid")):
+            if job.get("status") in ("queued", "downloading", "paused") and not _is_pid_alive(job.get("pid")):
                 # Re-read once in case worker just finished and wrote terminal status
                 try:
                     job = _read_job(job_file)
                 except (OSError, json.JSONDecodeError):
                     continue
-                if job.get("status") in ("queued", "downloading") and not _is_pid_alive(job.get("pid")):
+                if job.get("status") in ("queued", "downloading", "paused") and not _is_pid_alive(job.get("pid")):
                     job["status"] = "failed"
                     job["error"] = job.get("error") or "Worker process exited unexpectedly"
                     job["updated_at"] = _utc_now_iso()
                     _write_job(job_file, job)
             token = str(job.get("token") or job_file.stem)
             jobs_by_token[token] = job
-    status_order = {"downloading": 0, "queued": 1, "completed": 2, "failed": 3, "cancelled": 4}
+    status_order = {
+        "downloading": 0,
+        "paused": 1,
+        "queued": 2,
+        "completed": 3,
+        "failed": 4,
+        "cancelled": 5,
+    }
     jobs = list(jobs_by_token.values())
     jobs.sort(key=lambda j: str(j.get("created_at") or ""), reverse=True)
     jobs.sort(key=lambda j: status_order.get(str(j.get("status") or ""), 9))
@@ -492,14 +660,28 @@ def _setup_worker_logger(state_dir: Path) -> logging.Logger:
 
 def _run_worker(job_file: Path) -> int:
     job = _read_job(job_file)
-    worker_logger = _setup_worker_logger(job_file.parent)
+    state_dir = job_file.parent
+    worker_logger = _setup_worker_logger(state_dir)
     cancelled_flag = False
+    pause_requested = False
+    allow_pause_interrupt = False
 
     def _handle_sigterm(_signum: int, _frame: Any) -> None:
         nonlocal cancelled_flag
         cancelled_flag = True
 
+    def _handle_sigusr1(_signum: int, _frame: Any) -> None:
+        nonlocal pause_requested
+        pause_requested = True
+        if allow_pause_interrupt:
+            raise _StreamPausedError("Download paused for active stream")
+
+    def _set_read_interruptible(flag: bool) -> None:
+        nonlocal allow_pause_interrupt
+        allow_pause_interrupt = flag
+
     signal.signal(signal.SIGTERM, _handle_sigterm)
+    signal.signal(signal.SIGUSR1, _handle_sigusr1)
 
     if job.get("status") == "cancelled":
         return 0
@@ -515,156 +697,240 @@ def _run_worker(job_file: Path) -> int:
         except (OSError, json.JSONDecodeError):
             return False
 
-    # Enforce one active download at a time via a lockfile in state_dir.
-    lock_file = job_file.parent / ".download.lock"
-    lock_fd = lock_file.open("a+", encoding="utf-8")
-    logged_queued = False
-    try:
-        while True:
-            if _should_cancel():
-                if job_file.is_file():
-                    job["status"] = "cancelled"
-                    job["updated_at"] = _utc_now_iso()
-                    _write_job(job_file, job)
-                return 0
-            try:
-                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    def _should_pause() -> bool:
+        return pause_requested or has_active_stream(state_dir)
+
+    # Enforce one active download at a time via a lockfile in state_dir,
+    # yielding automatically whenever a remote stream holds a lease.
+    lock_file = state_dir / ".download.lock"
+    while True:
+        lock_fd = lock_file.open("a+", encoding="utf-8")
+        has_lock = False
+        logged_queued = False
+        logged_paused = False
+        try:
+            while True:
+                if _should_cancel():
+                    if job_file.is_file():
+                        job["status"] = "cancelled"
+                        job["pause_reason"] = None
+                        job["speed_bps"] = 0.0
+                        job["updated_at"] = _utc_now_iso()
+                        _write_job(job_file, job)
+                    return 0
+
+                if _should_pause():
+                    pause_requested = False
+                    if job.get("status") != "paused":
+                        job["status"] = "paused"
+                        job["pause_reason"] = STREAM_PAUSE_REASON
+                        job["speed_bps"] = 0.0
+                        job["updated_at"] = _utc_now_iso()
+                        if job_file.is_file():
+                            _write_job(job_file, job)
+                    if not logged_paused:
+                        worker_logger.info(
+                            "Download paused for active stream: token=%s file=%s (at %s)",
+                            job["token"],
+                            job["slug_filename"],
+                            format_bytes(
+                                int(job.get("resumed_from") or 0)
+                                + int(job.get("bytes_written") or 0)
+                            ),
+                        )
+                        logged_paused = True
+                    time.sleep(0.1)
+                    continue
+
+                try:
+                    fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    has_lock = True
+                except BlockingIOError:
+                    if not logged_queued:
+                        worker_logger.info(
+                            "Download queued: token=%s file=%s (waiting for active download)",
+                            job["token"],
+                            job["slug_filename"],
+                        )
+                        logged_queued = True
+                    time.sleep(0.05)
+                    continue
+
+                if _should_cancel():
+                    if job_file.is_file():
+                        job["status"] = "cancelled"
+                        job["pause_reason"] = None
+                        job["speed_bps"] = 0.0
+                        job["updated_at"] = _utc_now_iso()
+                        _write_job(job_file, job)
+                    return 0
+
+                if _should_pause():
+                    fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+                    has_lock = False
+                    continue
+
                 break
-            except BlockingIOError:
-                if not logged_queued:
-                    worker_logger.info(
-                        "Download queued: token=%s file=%s (waiting for active download)",
-                        job["token"],
-                        job["slug_filename"],
-                    )
-                    logged_queued = True
-                time.sleep(0.05)
 
-        if _should_cancel():
-            if job_file.is_file():
-                job["status"] = "cancelled"
-                job["updated_at"] = _utc_now_iso()
-                _write_job(job_file, job)
-            return 0
-
-        job["status"] = "downloading"
-        job["pid"] = os.getpid()
-        job["speed_bps"] = 0.0
-        job["updated_at"] = _utc_now_iso()
-        _write_job(job_file, job)
-
-        started_mono = time.monotonic()
-        next_milestone = 25
-        worker_logger.info(
-            "Download started: token=%s file=%s",
-            job["token"],
-            job["slug_filename"],
-        )
-
-        def _on_progress(
-            written: int,
-            resumed_from: int,
-            expected_total: int | None,
-            resumed: bool,
-        ) -> None:
-            nonlocal next_milestone
-            elapsed = max(time.monotonic() - started_mono, 1e-6)
-            speed_bps = written / elapsed
-            job["bytes_written"] = written
-            job["resumed_from"] = resumed_from
-            job["total_size"] = expected_total
-            job["speed_bps"] = speed_bps
-            job["resumed"] = resumed
+            dest_path = Path(job["path"])
+            was_paused = job.get("status") == "paused"
+            existing_size = dest_path.stat().st_size if dest_path.is_file() else 0
+            job["status"] = "downloading"
+            job["pause_reason"] = None
+            job["pid"] = os.getpid()
+            job["bytes_written"] = 0
+            job["resumed_from"] = existing_size
+            job["resumed"] = existing_size > 0
+            job["speed_bps"] = 0.0
             job["updated_at"] = _utc_now_iso()
             _write_job(job_file, job)
 
-            if expected_total and expected_total > 0:
-                pct = int(((resumed_from + written) / expected_total) * 100)
-                while next_milestone <= 75 and pct >= next_milestone:
-                    worker_logger.info(
-                        "Download %d%%: token=%s file=%s (%s / %s @ %s)",
-                        next_milestone,
-                        job["token"],
-                        job["slug_filename"],
-                        format_bytes(resumed_from + written),
-                        format_bytes(expected_total),
-                        format_speed(speed_bps),
-                    )
-                    next_milestone += 25
+            started_mono = time.monotonic()
+            next_milestone = 25
+            if was_paused:
+                worker_logger.info(
+                    "Download resumed after stream ended: token=%s file=%s (from %s)",
+                    job["token"],
+                    job["slug_filename"],
+                    format_bytes(existing_size),
+                )
+            else:
+                worker_logger.info(
+                    "Download started: token=%s file=%s",
+                    job["token"],
+                    job["slug_filename"],
+                )
 
-        try:
-            result = download_file(
-                url=job["url"],
-                dest_path=Path(job["path"]),
-                user_agent=job.get("user_agent"),
-                timeout=int(job.get("timeout") or 30),
-                on_progress=_on_progress,
-                should_cancel=_should_cancel,
-            )
-            elapsed = max(time.monotonic() - started_mono, 1e-6)
-            avg_speed = result.bytes_written / elapsed
-            job["status"] = "completed"
-            job["bytes_written"] = result.bytes_written
-            job["resumed_from"] = result.resumed_from
-            job["total_size"] = result.total_size
-            job["speed_bps"] = avg_speed
-            job["resumed"] = result.resumed
-            job["updated_at"] = _utc_now_iso()
+            def _on_progress(
+                written: int,
+                resumed_from: int,
+                expected_total: int | None,
+                resumed: bool,
+            ) -> None:
+                nonlocal next_milestone
+                elapsed = max(time.monotonic() - started_mono, 1e-6)
+                speed_bps = written / elapsed
+                job["bytes_written"] = written
+                job["resumed_from"] = resumed_from
+                job["total_size"] = expected_total
+                job["speed_bps"] = speed_bps
+                job["resumed"] = resumed
+                job["updated_at"] = _utc_now_iso()
+                _write_job(job_file, job)
 
-            media_dir = job_file.parent.parent / "media"
-            media_dir.mkdir(parents=True, exist_ok=True)
-            media_stem = Path(str(job.get("slug_filename") or job["token"])).stem
-            media_file = media_dir / f"{media_stem}.json"
-            job["media_cache_path"] = str(media_file)
-            # Probe codecs once at download completion (never blocks playback).
-            codec_info = probe_media_codecs(Path(job["path"]))
-            if codec_info:
-                job.update(codec_info)
-            _write_job(media_file, job)
+                if expected_total and expected_total > 0:
+                    pct = int(((resumed_from + written) / expected_total) * 100)
+                    while next_milestone <= 75 and pct >= next_milestone:
+                        worker_logger.info(
+                            "Download %d%%: token=%s file=%s (%s / %s @ %s)",
+                            next_milestone,
+                            job["token"],
+                            job["slug_filename"],
+                            format_bytes(resumed_from + written),
+                            format_bytes(expected_total),
+                            format_speed(speed_bps),
+                        )
+                        next_milestone += 25
+
             try:
-                job_file.unlink(missing_ok=True)
-            except OSError:
-                pass
+                result = download_file(
+                    url=job["url"],
+                    dest_path=dest_path,
+                    user_agent=job.get("user_agent"),
+                    timeout=int(job.get("timeout") or 30),
+                    on_progress=_on_progress,
+                    should_cancel=_should_cancel,
+                    should_pause=_should_pause,
+                    set_read_interruptible=_set_read_interruptible,
+                )
+                elapsed = max(time.monotonic() - started_mono, 1e-6)
+                avg_speed = result.bytes_written / elapsed
+                job["status"] = "completed"
+                job["pause_reason"] = None
+                job["bytes_written"] = result.bytes_written
+                job["resumed_from"] = result.resumed_from
+                job["total_size"] = result.total_size
+                job["speed_bps"] = avg_speed
+                job["resumed"] = result.resumed
+                job["updated_at"] = _utc_now_iso()
 
-            worker_logger.info(
-                "Download finished: token=%s file=%s total=%s avg_speed=%s",
-                job["token"],
-                job["slug_filename"],
-                format_bytes(result.total_size),
-                format_speed(avg_speed),
-            )
-            return 0
-        except InterruptedError:
-            if job_file.is_file():
-                job["status"] = "cancelled"
+                media_dir = state_dir.parent / "media"
+                media_dir.mkdir(parents=True, exist_ok=True)
+                media_stem = Path(str(job.get("slug_filename") or job["token"])).stem
+                media_file = media_dir / f"{media_stem}.json"
+                job["media_cache_path"] = str(media_file)
+                # Probe codecs once at download completion (never blocks playback).
+                codec_info = probe_media_codecs(dest_path)
+                if codec_info:
+                    job.update(codec_info)
+                _write_job(media_file, job)
+                try:
+                    job_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+                worker_logger.info(
+                    "Download finished: token=%s file=%s total=%s avg_speed=%s",
+                    job["token"],
+                    job["slug_filename"],
+                    format_bytes(result.total_size),
+                    format_speed(avg_speed),
+                )
+                return 0
+            except _StreamPausedError:
+                pause_requested = False
+                existing_size = dest_path.stat().st_size if dest_path.is_file() else 0
+                job["status"] = "paused"
+                job["pause_reason"] = STREAM_PAUSE_REASON
+                job["bytes_written"] = 0
+                job["resumed_from"] = existing_size
+                job["resumed"] = existing_size > 0
                 job["speed_bps"] = 0.0
                 job["updated_at"] = _utc_now_iso()
+                if job_file.is_file():
+                    _write_job(job_file, job)
+                worker_logger.info(
+                    "Download paused for active stream: token=%s file=%s (at %s)",
+                    job["token"],
+                    job["slug_filename"],
+                    format_bytes(existing_size),
+                )
+                continue
+            except InterruptedError:
+                if job_file.is_file():
+                    job["status"] = "cancelled"
+                    job["pause_reason"] = None
+                    job["speed_bps"] = 0.0
+                    job["updated_at"] = _utc_now_iso()
+                    _write_job(job_file, job)
+                worker_logger.info(
+                    "Download cancelled: token=%s file=%s",
+                    job["token"],
+                    job["slug_filename"],
+                )
+                return 0
+            except Exception as exc:  # noqa: BLE001
+                job["status"] = "failed"
+                job["pause_reason"] = None
+                job["speed_bps"] = 0.0
+                job["error"] = str(exc)
+                job["updated_at"] = _utc_now_iso()
                 _write_job(job_file, job)
-            worker_logger.info(
-                "Download cancelled: token=%s file=%s",
-                job["token"],
-                job["slug_filename"],
-            )
-            return 0
-        except Exception as exc:  # noqa: BLE001
-            job["status"] = "failed"
-            job["speed_bps"] = 0.0
-            job["error"] = str(exc)
-            job["updated_at"] = _utc_now_iso()
-            _write_job(job_file, job)
-            worker_logger.error(
-                "Download failed: token=%s file=%s error=%s",
-                job["token"],
-                job["slug_filename"],
-                exc,
-            )
-            return 1
-    finally:
-        try:
-            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
-        except OSError:
-            pass
-        lock_fd.close()
+                worker_logger.error(
+                    "Download failed: token=%s file=%s error=%s",
+                    job["token"],
+                    job["slug_filename"],
+                    exc,
+                )
+                return 1
+        finally:
+            allow_pause_interrupt = False
+            if has_lock:
+                try:
+                    fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            lock_fd.close()
 
 
 def _main() -> int:

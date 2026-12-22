@@ -196,7 +196,7 @@ def build_parser() -> argparse.ArgumentParser:
     downloads_parser.add_argument("--token", help="Poll a single download by token")
     downloads_parser.add_argument(
         "--status",
-        choices=["queued", "downloading", "completed", "failed", "cancelled"],
+        choices=["queued", "downloading", "paused", "completed", "failed", "cancelled"],
         help="Filter downloads by status",
     )
 

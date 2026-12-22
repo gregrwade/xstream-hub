@@ -49,6 +49,7 @@ function badgeVariantFor(
   switch (status) {
     case "downloading":
       return "info";
+    case "paused":
     case "queued":
       return "warning";
     case "completed":
@@ -74,6 +75,7 @@ export function DownloadManager() {
 
   const stats = useMemo(() => {
     let active = 0;
+    let paused = 0;
     let queued = 0;
     let completed = 0;
     let stopped = 0;
@@ -82,6 +84,8 @@ export function DownloadManager() {
       if (j.status === "downloading") {
         active += 1;
         totalSpeed += Number(j.speed_bps || 0);
+      } else if (j.status === "paused") {
+        paused += 1;
       } else if (j.status === "queued") {
         queued += 1;
       } else if (j.status === "completed") {
@@ -90,14 +94,19 @@ export function DownloadManager() {
         stopped += 1;
       }
     }
-    return { active, queued, completed, stopped, totalSpeed };
+    return { active, paused, queued, completed, stopped, totalSpeed };
   }, [jobs]);
 
   const visibleJobs = useMemo(() => {
     const q = query.trim().toLowerCase();
     return jobs.filter((job) => {
       const st = job.status || "";
-      if (activeTab === "active" && st !== "downloading" && st !== "queued") {
+      if (
+        activeTab === "active" &&
+        st !== "downloading" &&
+        st !== "paused" &&
+        st !== "queued"
+      ) {
         return false;
       }
       if (activeTab === "completed" && st !== "completed") return false;
@@ -261,7 +270,7 @@ export function DownloadManager() {
           <TabsList className="flex-wrap h-auto">
             <TabsTrigger value="all">All ({jobs.length})</TabsTrigger>
             <TabsTrigger value="active">
-              Active ({stats.active + stats.queued})
+              Active ({stats.active + stats.paused + stats.queued})
             </TabsTrigger>
             <TabsTrigger value="completed">
               Completed ({stats.completed})
@@ -348,9 +357,11 @@ export function DownloadManager() {
             const indicatorClass =
               job.status === "completed"
                 ? "bg-emerald-600"
-                : isStopped
-                  ? "bg-destructive"
-                  : "bg-primary";
+                : job.status === "paused"
+                  ? "bg-amber-500"
+                  : isStopped
+                    ? "bg-destructive"
+                    : "bg-primary";
 
             return (
               <Card
@@ -385,6 +396,12 @@ export function DownloadManager() {
                       {job.total_size ? ` / ${job.total_human ?? ""}` : ""}
                     </span>
                     <span>{job.speed_human ?? "0 B/s"}</span>
+                    {job.status === "paused" &&
+                      job.pause_reason === "stream" && (
+                        <span className="font-medium text-amber-600 dark:text-amber-400">
+                          Paused while streaming (auto-resumes)
+                        </span>
+                      )}
                     {job.error && (
                       <span className="text-destructive">{job.error}</span>
                     )}
@@ -393,7 +410,8 @@ export function DownloadManager() {
 
                 <CardFooter className="flex-nowrap gap-1.5 md:flex-wrap md:gap-2">
                   {(job.status === "queued" ||
-                    job.status === "downloading") && (
+                    job.status === "downloading" ||
+                    job.status === "paused") && (
                     <Button
                       size="sm"
                       variant="destructive"

@@ -17,10 +17,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from xstream_util.cli import main  # noqa: E402
 from xstream_util.downloader import (  # noqa: E402
+    acquire_stream_lease,
+    cancel_download_job,
     download_file,
     format_bytes,
     format_speed,
+    has_active_stream,
+    list_download_jobs,
+    pause_active_downloads_for_stream,
+    release_stream_lease,
     resolve_download_path,
+    start_async_download,
 )
 from xstream_util.link_registry import (  # noqa: E402
     DEFAULT_LINK_TTL_SECONDS,
@@ -41,6 +48,36 @@ class RangeMockHandler(BaseHTTPRequestHandler):
         return
 
     def do_GET(self) -> None:
+        if self.path.startswith("/slow_range"):
+            range_hdr = self.headers.get("Range")
+            start = 0
+            if self.support_range and range_hdr and range_hdr.startswith("bytes="):
+                start = int(range_hdr[len("bytes=") :].split("-", 1)[0])
+                if start >= len(self.payload):
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{len(self.payload)}")
+                    self.end_headers()
+                    return
+                data = self.payload[start:]
+                self.send_response(206)
+                self.send_header(
+                    "Content-Range",
+                    f"bytes {start}-{len(self.payload) - 1}/{len(self.payload)}",
+                )
+            else:
+                data = self.payload
+                self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            for idx in range(len(data)):
+                try:
+                    self.wfile.write(data[idx : idx + 1])
+                    self.wfile.flush()
+                    time.sleep(0.04)
+                except OSError:
+                    return
+            return
+
         if self.path.startswith("/slow"):
             self.send_response(200)
             self.send_header("Content-Length", str(len(self.payload)))
@@ -528,6 +565,126 @@ class TestDownloader(unittest.TestCase):
                 self.assertEqual([j["token"] for j in svc.list_downloads()], [])
                 self.assertFalse(Path(job2["path"]).exists())
                 self.assertFalse((cache_dir / "media" / "delete_movie.json").exists())
+
+    def test_stream_lease_lifecycle_cooldown_and_stale_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "downloads"
+            self.assertFalse(has_active_stream(state_dir))
+
+            lease_a = acquire_stream_lease(state_dir, token="tok_a")
+            lease_b = acquire_stream_lease(state_dir, token="tok_b")
+            self.assertTrue(has_active_stream(state_dir, include_cooldown=False))
+
+            # Releasing one lease keeps stream active with no cooldown written yet.
+            release_stream_lease(state_dir, lease_a, cooldown_seconds=0.3)
+            self.assertTrue(has_active_stream(state_dir, include_cooldown=False))
+
+            # Releasing final lease ends active stream but keeps cooldown briefly.
+            release_stream_lease(state_dir, lease_b, cooldown_seconds=0.3)
+            self.assertFalse(has_active_stream(state_dir, include_cooldown=False))
+            self.assertTrue(has_active_stream(state_dir, include_cooldown=True))
+            time.sleep(0.35)
+            self.assertFalse(has_active_stream(state_dir, include_cooldown=True))
+
+            # Dead PID lease is ignored and cleaned up automatically.
+            stale_dir = state_dir / ".active_streams"
+            stale_dir.mkdir(parents=True, exist_ok=True)
+            stale_file = stale_dir / "deadbeef.json"
+            stale_file.write_text(json.dumps({"stream_id": "deadbeef", "pid": 999999}), encoding="utf-8")
+            self.assertFalse(has_active_stream(state_dir, include_cooldown=False))
+            self.assertFalse(stale_file.exists())
+
+    def test_download_auto_pauses_for_stream_and_resumes(self) -> None:
+        import fcntl
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "cache" / "downloads"
+            dl_dir = Path(tmp) / "downloads"
+            dest = dl_dir / "pause_show" / "pause_show_s01e01.mp4"
+
+            with RangeMockServer() as server:
+                job = start_async_download(
+                    state_dir=state_dir,
+                    url=f"{server.url}/slow_range/ep1.mp4",
+                    dest_path=dest,
+                )
+                token = job["token"]
+
+                # Wait until worker is actively downloading.
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    cur = list_download_jobs(state_dir)
+                    if cur and cur[0]["status"] == "downloading":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(list_download_jobs(state_dir)[0]["status"], "downloading")
+
+                # Acquire a stream lease and preempt the active download.
+                lease_id = acquire_stream_lease(state_dir, token="live_1")
+                paused = pause_active_downloads_for_stream(state_dir, timeout=3.0)
+                self.assertIn(token, paused)
+
+                # Lock must now be free so the stream has exclusive provider access.
+                with (state_dir / ".download.lock").open("a+", encoding="utf-8") as lock_fd:
+                    fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+
+                deadline = time.monotonic() + 2.0
+                cur_status = ""
+                while time.monotonic() < deadline:
+                    cur_job = list_download_jobs(state_dir)[0]
+                    cur_status = cur_job["status"]
+                    if cur_status == "paused":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(cur_status, "paused")
+                self.assertEqual(cur_job.get("pause_reason"), "stream")
+
+                # Release stream lease with short cooldown; download should auto-resume and complete.
+                release_stream_lease(state_dir, lease_id, cooldown_seconds=0.15)
+                deadline = time.monotonic() + 5.0
+                final_status = ""
+                while time.monotonic() < deadline:
+                    jobs = list_download_jobs(state_dir)
+                    if jobs and jobs[0]["status"] == "completed":
+                        final_status = "completed"
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(final_status, "completed")
+                self.assertEqual(dest.read_bytes(), RangeMockHandler.payload)
+                log_text = (state_dir / "downloads.log").read_text(encoding="utf-8")
+                self.assertIn("Download paused for active stream:", log_text)
+                self.assertIn("Download resumed after stream ended:", log_text)
+
+    def test_download_started_during_stream_waits_paused_and_can_be_cancelled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "cache" / "downloads"
+            dest = Path(tmp) / "downloads" / "wait_show" / "wait_show_s01e01.mp4"
+
+            with RangeMockServer() as server:
+                lease_id = acquire_stream_lease(state_dir, token="live_active")
+                try:
+                    job = start_async_download(
+                        state_dir=state_dir,
+                        url=f"{server.url}/slow_range/wait.mp4",
+                        dest_path=dest,
+                    )
+                    token = job["token"]
+                    deadline = time.monotonic() + 3.0
+                    cur_status = ""
+                    while time.monotonic() < deadline:
+                        jobs = list_download_jobs(state_dir)
+                        if jobs and jobs[0]["status"] == "paused":
+                            cur_status = "paused"
+                            break
+                        time.sleep(0.05)
+                    self.assertEqual(cur_status, "paused")
+                    self.assertFalse(dest.exists())
+
+                    cancelled = cancel_download_job(state_dir, token)
+                    self.assertEqual(cancelled["status"], "cancelled")
+                finally:
+                    release_stream_lease(state_dir, lease_id, cooldown_seconds=0.0)
 
 
 

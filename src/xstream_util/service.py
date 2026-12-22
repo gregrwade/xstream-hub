@@ -795,7 +795,7 @@ class XstreamService:
         active_paths = {
             Path(str(job["path"]))
             for job in list_download_jobs(self.downloads_state_dir, include_dismissed=True)
-            if job.get("status") in ("queued", "downloading") and job.get("path")
+            if job.get("status") in ("queued", "downloading", "paused") and job.get("path")
         }
         bookmarked_slugs = {str(b["slug"]) for b in self.catalog_db.list_library_items()}
         orphans = find_orphaned_media(

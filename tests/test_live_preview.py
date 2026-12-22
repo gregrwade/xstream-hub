@@ -259,6 +259,90 @@ class TestLiveStreamPreview(unittest.TestCase):
                 no_seek_cmd = captured_cmds[1]
                 self.assertNotIn("-ss", no_seek_cmd)
 
+    @unittest.skipUnless(HAS_FLASK, "Flask is not installed")
+    def test_remote_stream_pauses_downloads_and_local_stream_does_not(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads_dir = Path(tmp) / "downloads"
+            downloads_dir.mkdir()
+            local_mp4 = downloads_dir / "local_movie.mp4"
+            local_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+            cache_dir = Path(tmp) / "cache"
+            with MockXtreamServer() as server:
+                cfg = ConnectionConfig(
+                    provider="xtream",
+                    url=server.url,
+                    username="testuser",
+                    password="testpass",
+                    downloads_dir=str(downloads_dir),
+                )
+                svc = XstreamService(config=cfg, cache_dir=cache_dir)
+                app = create_app(svc)
+                client = app.test_client()
+                tok = svc.get_live_stream_details("101")["streams"][0]["token"]
+
+                # 1. Local file stream does NOT touch stream leases or pause downloads.
+                with (
+                    patch("xstream_util.web.acquire_stream_lease") as m_acq,
+                    patch("xstream_util.web.pause_active_downloads_for_stream") as m_pause,
+                ):
+                    local_resp = client.get("/media/stream?path=local_movie.mp4")
+                    self.assertEqual(local_resp.status_code, 200)
+                    local_resp.close()
+                    m_acq.assert_not_called()
+                    m_pause.assert_not_called()
+
+                # 2. Invalid token or missing ffmpeg does NOT pause downloads.
+                with patch("xstream_util.web.pause_active_downloads_for_stream") as m_pause:
+                    self.assertEqual(client.get("/live/stream?token=bad_token").status_code, 404)
+                    with patch("xstream_util.web.shutil.which", return_value=None):
+                        self.assertEqual(client.get(f"/api/streams/{tok}").status_code, 400)
+                    m_pause.assert_not_called()
+
+                # 3. Valid remote stream acquires lease, pauses before Popen, releases after close.
+                events: list[str] = []
+
+                def _fake_acq(state_dir: Path, token: str = "") -> str:
+                    events.append("acquire")
+                    return "lease123"
+
+                def _fake_pause(state_dir: Path) -> list[str]:
+                    events.append("pause")
+                    return ["job1"]
+
+                def _fake_popen(cmd: list[str], **kwargs: object) -> _FakeProc:
+                    events.append("popen")
+                    return _FakeProc(b"stream-data")
+
+                def _fake_release(state_dir: Path, stream_id: str, cooldown_seconds: float | None = None) -> None:
+                    events.append(f"release:{stream_id}")
+
+                with (
+                    patch("xstream_util.web.shutil.which", return_value="/usr/bin/ffmpeg"),
+                    patch("xstream_util.web.acquire_stream_lease", side_effect=_fake_acq),
+                    patch("xstream_util.web.pause_active_downloads_for_stream", side_effect=_fake_pause),
+                    patch("xstream_util.web.release_stream_lease", side_effect=_fake_release),
+                    patch("xstream_util.web.subprocess.Popen", side_effect=_fake_popen),
+                ):
+                    resp = client.get(f"/live/stream?token={tok}")
+                    self.assertEqual(resp.status_code, 200)
+                    self.assertEqual(resp.get_data(), b"stream-data")
+
+                self.assertEqual(events, ["acquire", "pause", "popen", "release:lease123"])
+
+                # 4. Popen failure immediately releases the lease with zero cooldown.
+                with (
+                    patch("xstream_util.web.shutil.which", return_value="/usr/bin/ffmpeg"),
+                    patch("xstream_util.web.acquire_stream_lease", return_value="lease_err"),
+                    patch("xstream_util.web.pause_active_downloads_for_stream", return_value=[]),
+                    patch("xstream_util.web.release_stream_lease") as m_rel,
+                    patch("xstream_util.web.subprocess.Popen", side_effect=OSError("boom")),
+                ):
+                    err_resp = client.get(f"/live/stream?token={tok}")
+                    self.assertEqual(err_resp.status_code, 500)
+                    m_rel.assert_called_once_with(
+                        svc.downloads_state_dir, "lease_err", cooldown_seconds=0.0
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 VERSION 1.0 (initial release)
-- add auto pause of downloads when playing back a stream
-- give the project a better name
+x add auto pause of downloads when playing back a stream
+x give the project a better name
 - add intelligence to stop multiple shows showing up in media library
   - only begin this task after generating a plan and having it approved!
   - e.g. expanse and expanse 4k, and any number of other filename additions

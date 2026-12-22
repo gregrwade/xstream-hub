@@ -12,10 +12,17 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .downloader import format_bytes, format_speed
+from .downloader import (
+    acquire_stream_lease,
+    format_bytes,
+    format_speed,
+    pause_active_downloads_for_stream,
+    release_stream_lease,
+)
 from .library import _parent_show_slug, get_bookmark
 from .models import ContentType
 from .provider import NotFoundError, ProviderError
@@ -294,7 +301,11 @@ def create_app(service: XstreamService | None = None) -> Any:
             return None
         return None
 
-    def _stream_via_ffmpeg(cmd: list[str]) -> Response:
+    def _stream_via_ffmpeg(
+        cmd: list[str],
+        *,
+        on_close: Callable[[], None] | None = None,
+    ) -> Response:
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
@@ -319,6 +330,8 @@ def create_app(service: XstreamService | None = None) -> Any:
                         proc.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         proc.kill()
+                if on_close is not None:
+                    on_close()
 
         return Response(_generate(), mimetype="video/mp4")
 
@@ -353,7 +366,25 @@ def create_app(service: XstreamService | None = None) -> Any:
                 "pipe:1",
             ]
         )
-        return _stream_via_ffmpeg(cmd)
+        # Prioritize user-requested remote streaming over any active background download.
+        stream_id = acquire_stream_lease(svc.downloads_state_dir, token=token)
+        paused_tokens = pause_active_downloads_for_stream(svc.downloads_state_dir)
+        if paused_tokens:
+            web_logger.info(
+                "Paused active download(s) %s for remote stream token=%s",
+                paused_tokens,
+                token,
+            )
+
+        def _release() -> None:
+            release_stream_lease(svc.downloads_state_dir, stream_id)
+            web_logger.info("Released remote stream lease %s (token=%s)", stream_id, token)
+
+        try:
+            return _stream_via_ffmpeg(cmd, on_close=_release)
+        except Exception:
+            release_stream_lease(svc.downloads_state_dir, stream_id, cooldown_seconds=0.0)
+            raise
 
     @app.get("/live/stream")
     def stream_live_by_query() -> Response:
