@@ -141,6 +141,44 @@ export function LibraryBrowser({
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
 
+  async function startStream(
+    contentType: "series" | "vod",
+    itemId: string,
+    title: string,
+    nextHash: string,
+    season?: number,
+    episode?: number,
+    busyKey?: string
+  ) {
+    setActionMsg(null);
+    setDetailError(null);
+    setActionBusy(busyKey ?? `stream:${itemId}`);
+    try {
+      const qs = new URLSearchParams({ type: contentType, id: itemId });
+      if (season != null) qs.set("season", String(season));
+      if (episode != null) qs.set("episode", String(episode));
+      const linkRes = await fetch(`/api/links?${qs.toString()}`);
+      const linkBody = (await linkRes.json().catch(() => ({}))) as {
+        links?: { token: string; slug_filename: string }[];
+        error?: string;
+      };
+      if (!linkRes.ok || !linkBody.links?.length) {
+        throw new Error(linkBody.error || "No stream links available");
+      }
+      const chosen = linkBody.links[0];
+      const previewParams = new URLSearchParams({
+        token: chosen.token,
+        title,
+        next: nextHash,
+      });
+      window.location.hash = `#/preview?${previewParams.toString()}`;
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
   async function queueDownload(
     contentType: "series" | "vod",
     itemId: string,
@@ -611,19 +649,41 @@ export function LibraryBrowser({
                 </span>
               </Button>
               {!isSeries && item.id && !item.downloaded && (
-                <Button
-                  size="sm"
-                  className="h-8 gap-1 px-2.5 md:px-3"
-                  disabled={actionBusy === `movie:${item.id}`}
-                  onClick={() =>
-                    queueDownload("vod", item.id, undefined, undefined, `movie:${item.id}`)
-                  }
-                >
-                  <Download className="size-3.5 md:size-4" />
-                  <span>
-                    Download<span className="hidden md:inline"> Movie</span>
-                  </span>
-                </Button>
+                <>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="h-8 gap-1 px-2.5 md:px-3"
+                    disabled={actionBusy === `stream:movie:${item.id}`}
+                    onClick={() =>
+                      startStream(
+                        "vod",
+                        item.id,
+                        item.name,
+                        `#/library/movie/${item.slug || selected.key}`,
+                        undefined,
+                        undefined,
+                        `stream:movie:${item.id}`
+                      )
+                    }
+                  >
+                    <Play className="size-3.5 md:size-4" />
+                    <span>Stream</span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    className="h-8 gap-1 px-2.5 md:px-3"
+                    disabled={actionBusy === `movie:${item.id}`}
+                    onClick={() =>
+                      queueDownload("vod", item.id, undefined, undefined, `movie:${item.id}`)
+                    }
+                  >
+                    <Download className="size-3.5 md:size-4" />
+                    <span>
+                      Download<span className="hidden md:inline"> Movie</span>
+                    </span>
+                  </Button>
+                </>
               )}
               {!isSeries && item.downloaded && item.rel_path && (
                 <>
@@ -633,7 +693,7 @@ export function LibraryBrowser({
                     >
                       <Play className="size-3.5 md:size-4" />
                       <span>
-                        Preview<span className="hidden md:inline"> Movie</span>
+                        Watch<span className="hidden md:inline"> Movie</span>
                       </span>
                     </a>
                   </Button>
@@ -985,7 +1045,7 @@ export function LibraryBrowser({
                                       href={`#/preview?path=${encodeURIComponent(ep.rel_path)}&next=${encodeURIComponent(`#/library/series/${detailShow.slug}?season=${ep.season_num}`)}`}
                                     >
                                       <Play className="size-3" />
-                                      Preview
+                                      Watch
                                     </a>
                                   </Button>
                                   <AlertDialog>
@@ -1035,27 +1095,52 @@ export function LibraryBrowser({
                                 </>
                               )}
                               {detailShow.id && !ep.downloaded && ep.id && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-6 px-2 text-xs"
-                                  disabled={
-                                    actionBusy ===
-                                    `ep:${ep.season_num}:${ep.episode_num}`
-                                  }
-                                  onClick={() =>
-                                    queueDownload(
-                                      "series",
-                                      detailShow.id,
-                                      ep.season_num,
-                                      ep.episode_num,
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    className="h-6 px-2 text-xs"
+                                    disabled={
+                                      actionBusy ===
+                                      `stream:${ep.season_num}:${ep.episode_num}`
+                                    }
+                                    onClick={() =>
+                                      startStream(
+                                        "series",
+                                        detailShow.id,
+                                        `${detailShow.name} S${pad2(ep.season_num)}E${pad2(ep.episode_num)} — ${ep.title}`,
+                                        `#/library/series/${detailShow.slug}?season=${ep.season_num}`,
+                                        ep.season_num,
+                                        ep.episode_num,
+                                        `stream:${ep.season_num}:${ep.episode_num}`
+                                      )
+                                    }
+                                  >
+                                    <Play className="size-3" />
+                                    Stream
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-6 px-2 text-xs"
+                                    disabled={
+                                      actionBusy ===
                                       `ep:${ep.season_num}:${ep.episode_num}`
-                                    )
-                                  }
-                                >
-                                  <Download className="size-3" />
-                                  Download
-                                </Button>
+                                    }
+                                    onClick={() =>
+                                      queueDownload(
+                                        "series",
+                                        detailShow.id,
+                                        ep.season_num,
+                                        ep.episode_num,
+                                        `ep:${ep.season_num}:${ep.episode_num}`
+                                      )
+                                    }
+                                  >
+                                    <Download className="size-3" />
+                                    Download
+                                  </Button>
+                                </>
                               )}
                             </div>
                           </CardHeader>
@@ -1264,7 +1349,7 @@ export function LibraryBrowser({
                         href={`#/preview?path=${encodeURIComponent(o.rel_path)}&next=${encodeURIComponent("#/library")}`}
                       >
                         <Play className="size-3" />
-                        Preview
+                        Watch
                       </a>
                     </Button>
                     {o.can_import && (

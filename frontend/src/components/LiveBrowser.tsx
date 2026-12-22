@@ -335,7 +335,7 @@ export function LiveBrowser({
                   <a
                     href={`${activeStream.preview_url}&next=${encodeURIComponent("/app/#/live")}`}
                   >
-                    Full Preview
+                    Watch
                     <ExternalLink className="size-3" />
                   </a>
                 </Button>

@@ -20,11 +20,19 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
 interface MediaInfoResponse {
-  rel_path: string;
+  rel_path?: string;
+  token?: string;
   filename: string;
   ext: string;
   has_ffmpeg: boolean;
   will_transcode: boolean;
+  needs_remux?: boolean;
+  needs_audio_transcode?: boolean;
+  mode?: "direct" | "remux" | "transcode";
+  transcode_reason?: string;
+  video_codec?: string | null;
+  audio_codec?: string | null;
+  audio_channels?: number | null;
   duration_sec: number | null;
 }
 
@@ -40,17 +48,22 @@ function fmtTime(sec: number): string {
 
 export function MediaPreview({
   relPath,
+  streamToken,
+  title,
   nextHash,
   onBack,
   theaterMode,
   onToggleTheater,
 }: {
-  relPath: string;
+  relPath?: string | null;
+  streamToken?: string | null;
+  title?: string | null;
   nextHash: string;
   onBack: (targetHash: string) => void;
   theaterMode?: boolean;
   onToggleTheater?: () => void;
 }) {
+  const isRemote = Boolean(streamToken && !relPath);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [info, setInfo] = useState<MediaInfoResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -86,12 +99,20 @@ export function MediaPreview({
     setCurrentTime(0);
 
     const params = new URLSearchParams();
-    params.set("path", relPath);
+    if (isRemote && streamToken) {
+      params.set("token", streamToken);
+    } else if (relPath) {
+      params.set("path", relPath);
+    }
     if (transcodeOverride !== "auto") {
       params.set("transcode", transcodeOverride);
     }
 
-    fetch(`/api/media/info?${params.toString()}`)
+    const infoUrl = isRemote
+      ? `/api/streams/info?${params.toString()}`
+      : `/api/media/info?${params.toString()}`;
+
+    fetch(infoUrl)
       .then(async (res) => {
         const body = (await res.json().catch(() => ({}))) as MediaInfoResponse & {
           error?: string;
@@ -118,22 +139,38 @@ export function MediaPreview({
     return () => {
       cancelled = true;
     };
-  }, [relPath, transcodeOverride]);
+  }, [relPath, streamToken, isRemote, transcodeOverride]);
 
   const willTranscode = Boolean(info?.will_transcode);
+  const needsAudioTranscode = Boolean(info?.needs_audio_transcode);
+  const playbackMode =
+    info?.mode ??
+    (needsAudioTranscode ? "transcode" : willTranscode ? "remux" : "direct");
+  const modeLabel =
+    playbackMode === "transcode"
+      ? "AAC Transcode"
+      : playbackMode === "remux"
+        ? "Remux (Copy Audio)"
+        : "Direct Stream";
   const duration = info?.duration_sec ?? null;
   const displayPos =
     draggingValue !== null ? draggingValue : baseOffset + currentTime;
 
   const streamParams = new URLSearchParams();
-  streamParams.set("path", relPath);
+  if (isRemote && streamToken) {
+    streamParams.set("token", streamToken);
+  } else if (relPath) {
+    streamParams.set("path", relPath);
+  }
   if (transcodeOverride !== "auto") {
     streamParams.set("transcode", transcodeOverride);
   }
-  if (willTranscode && baseOffset > 0) {
+  if ((willTranscode || isRemote) && baseOffset > 0) {
     streamParams.set("start", baseOffset.toFixed(1));
   }
-  const streamUrl = `/media/stream?${streamParams.toString()}`;
+  const streamUrl = isRemote
+    ? `/live/stream?${streamParams.toString()}`
+    : `/media/stream?${streamParams.toString()}`;
 
   function seekTo(targetSec: number) {
     let next = Math.max(0, targetSec);
@@ -149,6 +186,10 @@ export function MediaPreview({
   function jump(delta: number) {
     seekTo(baseOffset + currentTime + delta);
   }
+
+  const displayTitle = title || info?.filename || relPath || "Stream";
+  const displaySub =
+    info?.transcode_reason || relPath || (streamToken ? `token: ${streamToken}` : "");
 
   return (
     <div className={cn("space-y-4", expanded && "space-y-2")}>
@@ -169,11 +210,13 @@ export function MediaPreview({
               size="sm"
               className="h-8"
               onClick={() =>
-                setTranscodeOverride(willTranscode ? "0" : "1")
+                setTranscodeOverride(needsAudioTranscode ? "0" : "1")
               }
             >
-              {willTranscode
-                ? "Switch to Direct Stream"
+              {needsAudioTranscode
+                ? isRemote
+                  ? "Copy Audio"
+                  : "Switch to Direct Stream"
                 : "Enable AAC Transcode"}
             </Button>
           )}
@@ -207,7 +250,7 @@ export function MediaPreview({
       {error && (
         <Alert variant="destructive" className={cn(expanded && "mx-4 w-auto")}>
           <div>
-            <AlertTitle>Preview error</AlertTitle>
+            <AlertTitle>Playback error</AlertTitle>
             <AlertDescription>{error}</AlertDescription>
           </div>
         </Alert>
@@ -227,20 +270,30 @@ export function MediaPreview({
           <div className="min-w-0">
             <CardTitle className="flex items-center gap-2 truncate text-base">
               <Play className="size-4 text-muted-foreground" />
-              <span className="truncate">{info?.filename ?? relPath}</span>
+              <span className="truncate">{displayTitle}</span>
             </CardTitle>
-            <CardDescription
-              className={cn(
-                "truncate font-mono text-xs",
-                expanded && "text-zinc-400"
-              )}
-            >
-              {relPath}
-            </CardDescription>
+            {displaySub && (
+              <CardDescription
+                className={cn(
+                  "truncate text-xs",
+                  expanded && "text-zinc-400"
+                )}
+              >
+                {displaySub}
+              </CardDescription>
+            )}
           </div>
           {info && (
-            <Badge variant={willTranscode ? "info" : "secondary"}>
-              {willTranscode ? "AAC Transcode" : "Direct Stream"}
+            <Badge
+              variant={
+                playbackMode === "transcode"
+                  ? "info"
+                  : playbackMode === "remux"
+                    ? "success"
+                    : "secondary"
+              }
+            >
+              {modeLabel}
             </Badge>
           )}
         </CardHeader>

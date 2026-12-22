@@ -1,12 +1,7 @@
-FUTURE GITHUB ISSUES
-- add dismiss all button do the downloads page
-  - dismisses all dismissable items from downloads
-- investigate empty cache items
-  - add mechanism to check for empty caches at startup, or something more general
-- test on phone
-  - have the main antigravity app test with more accurate phone settings to find rough edges in the GUI
-  - trim header to single row on mobile
-  
+FUTURE ISSUES
+- add a stream option next to download buttons
+  - change "preview" button to show "watch".
+- add intelligence about whether or not audio stream conversion will be needed  
 
 FUTURE AI
 - investigate MCP servers

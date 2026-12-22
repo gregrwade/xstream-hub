@@ -328,7 +328,7 @@ export function DownloadManager() {
                             href={`#/preview?path=${encodeURIComponent(job.rel_path)}&next=${encodeURIComponent("#/downloads")}`}
                           >
                             <Play />
-                            Preview
+                            Watch
                           </a>
                         </Button>
                       )}

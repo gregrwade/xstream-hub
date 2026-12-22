@@ -25,6 +25,8 @@ interface ParsedRoute {
   libraryTarget: LibraryRouteTarget | null;
   liveChannelId: string | null;
   previewPath: string | null;
+  previewToken: string | null;
+  previewTitle: string | null;
   previewNext: string;
 }
 
@@ -50,13 +52,17 @@ function parseHashRoute(): ParsedRoute {
 
   if (path === "/preview" || path === "preview") {
     const previewPath = params.get("path");
+    const previewToken = params.get("token");
+    const previewTitle = params.get("title");
     const previewNext = params.get("next") || "#/library";
-    if (previewPath) {
+    if (previewPath || previewToken) {
       return {
         view: "preview",
         libraryTarget: null,
         liveChannelId: null,
         previewPath,
+        previewToken,
+        previewTitle,
         previewNext,
       };
     }
@@ -68,6 +74,8 @@ function parseHashRoute(): ParsedRoute {
       libraryTarget: null,
       liveChannelId: null,
       previewPath: null,
+      previewToken: null,
+      previewTitle: null,
       previewNext: "#/downloads",
     };
   }
@@ -79,6 +87,8 @@ function parseHashRoute(): ParsedRoute {
       libraryTarget: null,
       liveChannelId: decodeURIComponent(liveMatch[1]),
       previewPath: null,
+      previewToken: null,
+      previewTitle: null,
       previewNext: "#/live",
     };
   }
@@ -88,6 +98,8 @@ function parseHashRoute(): ParsedRoute {
       libraryTarget: null,
       liveChannelId: null,
       previewPath: null,
+      previewToken: null,
+      previewTitle: null,
       previewNext: "#/live",
     };
   }
@@ -105,6 +117,8 @@ function parseHashRoute(): ParsedRoute {
       libraryTarget: { contentType, key, season },
       liveChannelId: null,
       previewPath: null,
+      previewToken: null,
+      previewTitle: null,
       previewNext: "#/library",
     };
   }
@@ -115,6 +129,8 @@ function parseHashRoute(): ParsedRoute {
       libraryTarget: null,
       liveChannelId: null,
       previewPath: null,
+      previewToken: null,
+      previewTitle: null,
       previewNext: "#/library",
     };
   }
@@ -125,6 +141,8 @@ function parseHashRoute(): ParsedRoute {
       libraryTarget: null,
       liveChannelId: null,
       previewPath: null,
+      previewToken: null,
+      previewTitle: null,
       previewNext: "#/downloads",
     };
   }
@@ -134,6 +152,8 @@ function parseHashRoute(): ParsedRoute {
     libraryTarget: null,
     liveChannelId: null,
     previewPath: null,
+    previewToken: null,
+    previewTitle: null,
     previewNext: "#/library",
   };
 }
@@ -319,9 +339,11 @@ export function App() {
             : "mx-auto max-w-5xl px-3 py-4 md:px-4 md:py-6"
         }
       >
-        {route.view === "preview" && route.previewPath ? (
+        {route.view === "preview" && (route.previewPath || route.previewToken) ? (
           <MediaPreview
             relPath={route.previewPath}
+            streamToken={route.previewToken}
+            title={route.previewTitle}
             nextHash={route.previewNext}
             onBack={goToHash}
             theaterMode={theaterMode}
