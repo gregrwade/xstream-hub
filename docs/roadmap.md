@@ -1,6 +1,4 @@
 VERSION 1.0 (initial release)
-x add auto pause of downloads when playing back a stream
-x give the project a better name
 - add intelligence to stop multiple shows showing up in media library
   - only begin this task after generating a plan and having it approved!
   - e.g. expanse and expanse 4k, and any number of other filename additions
@@ -22,7 +20,6 @@ VERSION 1.2 (add gui based configuration)
 - add download ordering
 - add a config editor screen and operation without manually editing a config file
 
-
 VERSION 1.3 (future ai playground)
 - investigate MCP servers
 - ai-agent work
@@ -35,7 +32,14 @@ VERSION 1.3 (future ai playground)
 - find best matching episode across providers
 - ask requests like "please download the missing seasons of the expanse".
 
+IDEAS
+- add optional LRU concept - use no more than X gigabytes of download space. user marks shows/series as "important" to prevent deletion.
+  - add a page showing the visual representation of disk usage and what can be deleted.
+
 DONE
+- add auto pause of downloads when playing back a stream
+- keep SPA tab state across navigation with silent library auto-refresh
+- give the project a better name
 - add a stream option next to download buttons
   - change "preview" button to show "watch".
 - add intelligence about whether or not audio stream conversion will be needed (implemented and rolled back due to startup delay)
