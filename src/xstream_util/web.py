@@ -1057,6 +1057,10 @@ def create_app(service: XstreamService | None = None) -> Any:
         if alt_dist.is_dir():
             spa_dist_dir = alt_dist
 
+    @app.get("/api/version")
+    def api_version() -> Any:
+        return jsonify({"version": _get_app_version()})
+
     @app.get("/app")
     @app.get("/app/")
     def spa_legacy_redirect() -> Any:

@@ -144,6 +144,22 @@ export function App() {
   const [theaterMode, setTheaterMode] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
   const [cacheNotice, setCacheNotice] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/version")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { version?: string } | null) => {
+        if (!cancelled && body?.version) setAppVersion(body.version);
+      })
+      .catch(() => {
+        // Ignore version lookup failures
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function handleClearCache() {
     setClearingCache(true);
@@ -212,10 +228,15 @@ export function App() {
       <header className="sticky top-0 z-40 border-b bg-card/80 backdrop-blur-sm">
         <div className="mx-auto flex max-w-5xl flex-nowrap items-center justify-between gap-1 px-2 py-2 md:gap-3 md:px-4 md:py-3">
           <div className="flex min-w-0 flex-1 items-center gap-4 md:flex-initial">
-            <div className="hidden items-center gap-2 md:flex">
-              <span className="text-base font-semibold tracking-tight">
+            <div className="hidden flex-col leading-none md:flex">
+              <span className="text-base font-semibold tracking-tight leading-tight">
                 xstream-util
               </span>
+              {appVersion && (
+                <span className="text-[10px] leading-tight text-muted-foreground">
+                  v{appVersion}
+                </span>
+              )}
             </div>
             <nav className="flex flex-1 flex-nowrap items-center gap-0.5 text-sm md:flex-initial md:gap-1">
               <Button
