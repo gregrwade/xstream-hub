@@ -1,12 +1,15 @@
 VERSION 1.0 (initial release)
+- add auto pause of downloads when playing back a stream
+- give the project a better name
 - add intelligence to stop multiple shows showing up in media library
+  - only begin this task after generating a plan and having it approved!
   - e.g. expanse and expanse 4k, and any number of other filename additions
   - study existing examples from media library and streaming service
 - add a way to login and limit to specific users by name or email address
 - add external access to the home network (reverse proxy, gui, etc)
-- add auto pause of downloads when playing back a stream
 
 VERSION 1.1 (add subscription and scheduling)
+- add per user history of what has been played back (little red line overlay under thumbnails)
 - add notifications via gmail and/or github
 - add series and season subscription buttons
 - add background discovery of new episodes
@@ -16,7 +19,9 @@ VERSION 1.1 (add subscription and scheduling)
   - auto pause downloads feature continues if downloader's service must be used for the requested stream.
 
 VERSION 1.2 (add gui based configuration)
+- add download ordering
 - add a config editor screen and operation without manually editing a config file
+
 
 VERSION 1.3 (future ai playground)
 - investigate MCP servers
@@ -28,6 +33,7 @@ VERSION 1.3 (future ai playground)
   - analyze and suggest moves
   - process a folder of files and move them to subfolders
 - find best matching episode across providers
+- ask requests like "please download the missing seasons of the expanse".
 
 DONE
 - add a stream option next to download buttons

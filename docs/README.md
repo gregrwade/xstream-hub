@@ -1,4 +1,4 @@
-# `xstream-util`
+# `xstream-hub`
 
 A zero-dependency Python 3.11+ console CLI utility and optional Flask web/REST server for querying Xtream Codes IPTV APIs for show listings, metadata, and stream download links, built around a pluggable `StreamProvider` interface.
 
@@ -109,11 +109,11 @@ When running `xstream serve`, the server exposes both the server-rendered Flask 
 
 ## Docker
 
-The included `Dockerfile` packages `xstream-util[web]` with `ffmpeg`, exposes port `5000`, and mounts `/data` (`XTREAM_DATA_DIR=/data`) and `/downloads` (`XTREAM_DOWNLOADS_DIR=/downloads`):
+The included `Dockerfile` packages `xstream-hub` (Python package `xstream-util[web]`) with `ffmpeg`, exposes port `5000`, and mounts `/data` (`XTREAM_DATA_DIR=/data`) and `/downloads` (`XTREAM_DOWNLOADS_DIR=/downloads`):
 
 ```bash
-docker build -t xstream-util:latest .
-docker run -d -p 5000:5000 -v ./data:/data -v ./downloads:/downloads xstream-util:latest
+docker build -t xstream-hub:latest .
+docker run -d -p 5000:5000 -v ./data:/data -v ./downloads:/downloads xstream-hub:latest
 ```
 
 ## Running Tests

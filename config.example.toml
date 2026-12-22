@@ -1,4 +1,4 @@
-# xstream-util configuration
+# xstream-hub configuration
 # Precedence: CLI flags > Environment variables > config.toml
 
 # Default IPTV service profile from [profiles.*] below (override with --profile or XTREAM_PROFILE)

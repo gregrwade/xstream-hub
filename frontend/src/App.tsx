@@ -250,7 +250,7 @@ export function App() {
           <div className="flex min-w-0 flex-1 items-center gap-4 md:flex-initial">
             <div className="hidden flex-col leading-none md:flex">
               <span className="text-base font-semibold tracking-tight leading-tight">
-                xstream-util
+                xstream-hub
               </span>
               {appVersion && (
                 <span className="text-[10px] leading-tight text-muted-foreground">

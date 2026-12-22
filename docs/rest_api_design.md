@@ -1,4 +1,4 @@
-# REST API Design (`xstream-util`)
+# REST API Design (`xstream-hub`)
 
 A JSON REST API built into `web.py` on top of `XstreamService` and `CatalogDB` (`catalog.db`), sharing the same execution, caching, and logging layer as the CLI and server-rendered Flask UI.
 

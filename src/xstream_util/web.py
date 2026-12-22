@@ -31,7 +31,7 @@ _BASE_TEMPLATE = """<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ title }} - xstream-util</title>
+  <title>{{ title }} - xstream-hub</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #1f2937; }
     header { border-bottom: 1px solid #e5e7eb; padding-bottom: 0.75rem; margin-bottom: 1.5rem; display: flex; justify-content: space-between; align-items: baseline; }
@@ -69,7 +69,7 @@ _BASE_TEMPLATE = """<!doctype html>
 </head>
 <body{% if body_class %} class="{{ body_class }}"{% endif %}>
   <header>
-    <strong><a href="/" style="color:inherit;text-decoration:none;">xstream-util</a>{% if app_version %} <span class="meta" style="font-weight:normal;">v{{ app_version }}</span>{% endif %}</strong>
+    <strong><a href="/" style="color:inherit;text-decoration:none;">xstream-hub</a>{% if app_version %} <span class="meta" style="font-weight:normal;">v{{ app_version }}</span>{% endif %}</strong>
     <span class="meta">
       <a href="/" style="color:#2563eb;text-decoration:none;margin-right:1rem;">Back to App</a>
       <a href="/api-test" style="color:#2563eb;text-decoration:none;margin-right:1rem;">API Test</a>
