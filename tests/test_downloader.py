@@ -215,6 +215,15 @@ class TestDownloader(unittest.TestCase):
                 self.assertEqual(code, 0)
                 slow_token = json.loads(slow_out.getvalue())["token"]
 
+                # Wait briefly until the worker transitions from queued -> downloading
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    poll_out = io.StringIO()
+                    main([*base_args, "--json", "downloads", "--token", slow_token], stdout=poll_out, stderr=stderr)
+                    if json.loads(poll_out.getvalue()).get("status") == "downloading":
+                        break
+                    time.sleep(0.05)
+
                 cancel_out = io.StringIO()
                 self.assertEqual(
                     main([*base_args, "--json", "download-cancel", slow_token], stdout=cancel_out, stderr=stderr),

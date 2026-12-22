@@ -114,6 +114,20 @@ export function LiveBrowser({
     return () => window.clearTimeout(t);
   }, [searchInput]);
 
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(max-width: 767px)").matches
+      : false
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    setIsMobile(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
   // Load live categories once
   useEffect(() => {
     let cancelled = false;
@@ -142,8 +156,9 @@ export function LiveBrowser({
     const params = new URLSearchParams();
     params.set("limit", String(PAGE_SIZE));
     params.set("offset", String(offset));
-    if (selectedCategory && selectedCategory.toUpperCase() !== "ALL") {
-      params.set("category", selectedCategory);
+    const effectiveCategory = isMobile ? "ALL" : selectedCategory;
+    if (effectiveCategory && effectiveCategory.toUpperCase() !== "ALL") {
+      params.set("category", effectiveCategory);
     }
     if (search) params.set("search", search);
 
@@ -171,7 +186,7 @@ export function LiveBrowser({
     return () => {
       cancelled = true;
     };
-  }, [selectedCategory, search, offset]);
+  }, [selectedCategory, isMobile, search, offset]);
 
   // Load active channel stream tokens
   useEffect(() => {
@@ -235,17 +250,6 @@ export function LiveBrowser({
             <Radio className="size-5 text-muted-foreground" />
             Live Channels
           </h1>
-          <p className="mt-0.5 text-sm text-muted-foreground">
-            Browse and preview live IPTV streams via{" "}
-            <code className="rounded bg-muted px-1 py-0.5 text-xs">
-              /api/live
-            </code>{" "}
-            and{" "}
-            <code className="rounded bg-muted px-1 py-0.5 text-xs">
-              /api/streams/&lt;token&gt;
-            </code>
-            .
-          </p>
         </div>
       </div>
 
@@ -398,12 +402,12 @@ export function LiveBrowser({
             value={catSearch}
             onChange={(e) => setCatSearch(e.target.value)}
             placeholder="Filter categories..."
-            className="h-9 w-full text-xs sm:w-52"
+            className="hidden h-9 w-full text-xs md:block md:w-52"
           />
         </div>
 
         {filteredCategories.length > 0 && (
-          <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-1">
+          <div className="hidden max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-1 md:flex">
             {filteredCategories.map((cat) => {
               const selected =
                 selectedCategory.toLowerCase() === cat.name.toLowerCase();

@@ -4,7 +4,6 @@ import {
   BookmarkMinus,
   BookmarkPlus,
   Calendar,
-  CheckCircle2,
   Clock,
   Download,
   Film,
@@ -73,7 +72,8 @@ function Poster({
   size?: "sm" | "lg";
 }) {
   const [failed, setFailed] = useState(false);
-  const dims = size === "lg" ? "h-48 w-32" : "h-24 w-16";
+  const dims =
+    size === "lg" ? "h-28 w-[75px] md:h-48 md:w-32" : "h-24 w-16";
   const src = coverProxyUrl(url);
 
   return (
@@ -183,9 +183,11 @@ export function LibraryBrowser({
   }
 
   async function queueSeasonDownload(showId: string, seasonNum: number) {
-    const missing = episodes.filter((ep) => !ep.downloaded);
+    const missing = episodes.filter((ep) => !ep.downloaded && Boolean(ep.id));
     if (!missing.length) {
-      setActionMsg(`Season ${seasonNum} is already completely downloaded.`);
+      setActionMsg(
+        `No downloadable missing episodes available for Season ${seasonNum}.`
+      );
       return;
     }
     setActionMsg(null);
@@ -574,44 +576,65 @@ export function LibraryBrowser({
     const isSeries = selected.contentType === "series";
 
     return (
-      <div className="space-y-5">
+      <div className="space-y-3 md:space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button variant="outline" size="sm" onClick={onClearSelected}>
-            <ArrowLeft />
-            Back to Library
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 gap-1 px-2.5 md:px-3"
+            onClick={onClearSelected}
+          >
+            <ArrowLeft className="size-3.5 md:size-4" />
+            <span>
+              Back<span className="hidden md:inline"> to Library</span>
+            </span>
           </Button>
           {item && (
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-1.5 md:gap-2">
               <Button
                 variant={item.in_library ? "outline" : "secondary"}
                 size="sm"
+                className="h-8 gap-1 px-2.5 md:px-3"
                 disabled={actionBusy === "bookmark"}
                 onClick={() => toggleBookmark(item, isSeries)}
               >
-                {item.in_library ? <BookmarkMinus /> : <BookmarkPlus />}
-                {item.in_library ? "Remove from Library" : "Add to Library"}
+                {item.in_library ? (
+                  <BookmarkMinus className="size-3.5 md:size-4" />
+                ) : (
+                  <BookmarkPlus className="size-3.5 md:size-4" />
+                )}
+                <span>
+                  {item.in_library ? "Remove" : "Add"}
+                  <span className="hidden md:inline">
+                    {item.in_library ? " from Library" : " to Library"}
+                  </span>
+                </span>
               </Button>
-              {!isSeries && item.id && (
+              {!isSeries && item.id && !item.downloaded && (
                 <Button
                   size="sm"
-                  variant={item.downloaded ? "outline" : "default"}
+                  className="h-8 gap-1 px-2.5 md:px-3"
                   disabled={actionBusy === `movie:${item.id}`}
                   onClick={() =>
                     queueDownload("vod", item.id, undefined, undefined, `movie:${item.id}`)
                   }
                 >
-                  <Download />
-                  {item.downloaded ? "Re-download" : "Download Movie"}
+                  <Download className="size-3.5 md:size-4" />
+                  <span>
+                    Download<span className="hidden md:inline"> Movie</span>
+                  </span>
                 </Button>
               )}
               {!isSeries && item.downloaded && item.rel_path && (
                 <>
-                  <Button asChild size="sm">
+                  <Button asChild size="sm" className="h-8 gap-1 px-2.5 md:px-3">
                     <a
                       href={`#/preview?path=${encodeURIComponent(item.rel_path)}&next=${encodeURIComponent(`#/library/movie/${item.slug || selected.key}`)}`}
                     >
-                      <Play />
-                      Preview Movie
+                      <Play className="size-3.5 md:size-4" />
+                      <span>
+                        Preview<span className="hidden md:inline"> Movie</span>
+                      </span>
                     </a>
                   </Button>
                   <AlertDialog>
@@ -619,10 +642,13 @@ export function LibraryBrowser({
                       <Button
                         size="sm"
                         variant="destructive"
+                        className="h-8 gap-1 px-2.5 md:px-3"
                         disabled={actionBusy === `del:${item.slug}`}
                       >
-                        <Trash2 />
-                        Delete File
+                        <Trash2 className="size-3.5 md:size-4" />
+                        <span>
+                          Delete<span className="hidden md:inline"> File</span>
+                        </span>
                       </Button>
                     </AlertDialogTrigger>
                     <AlertDialogContent>
@@ -648,6 +674,8 @@ export function LibraryBrowser({
             </div>
           )}
         </div>
+
+        <Separator />
 
         {actionMsg && (
           <Alert>
@@ -683,69 +711,101 @@ export function LibraryBrowser({
         ) : (
           item && (
             <>
-              <Card>
-                <CardContent className="flex flex-col gap-5 p-6 sm:flex-row">
-                  <Poster
-                    url={item.cover_url}
-                    alt={item.name}
-                    isSeries={isSeries}
-                    size="lg"
-                  />
-                  <div className="min-w-0 flex-1 space-y-2.5">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <h1 className="text-2xl font-semibold tracking-tight">
-                        {item.name}
-                      </h1>
-                      <div className="flex flex-wrap gap-1.5">
-                        <Badge variant={isSeries ? "info" : "secondary"}>
-                          {isSeries ? "Series" : "Movie"}
-                        </Badge>
-                        {item.in_library && (
-                          <Badge variant="success">In Library</Badge>
-                        )}
-                        {item.downloaded ? (
-                          <Badge variant="success" className="gap-1">
-                            <HardDrive className="size-3" />
-                            {isSeries
-                              ? `${item.local_count ?? 0} Downloaded`
-                              : "Downloaded"}
+              <Card className="border-0 bg-transparent shadow-none">
+                <CardContent className="space-y-3 p-0 md:flex md:gap-5 md:space-y-0">
+                  <div className="flex items-start gap-3.5 md:contents">
+                    <Poster
+                      url={item.cover_url}
+                      alt={item.name}
+                      isSeries={isSeries}
+                      size="lg"
+                    />
+                    <div className="min-w-0 flex-1 space-y-2 md:space-y-2.5">
+                      <div className="flex flex-wrap items-start justify-between gap-1.5 md:gap-2">
+                        <h1 className="text-lg font-semibold leading-tight tracking-tight md:text-2xl">
+                          {item.name}
+                        </h1>
+                        <div className="flex flex-wrap gap-1.5">
+                          <Badge variant={isSeries ? "info" : "secondary"}>
+                            {isSeries ? "Series" : "Movie"}
                           </Badge>
-                        ) : (
-                          <Badge variant="outline">Not downloaded</Badge>
+                          {item.in_library && (
+                            <Badge variant="success">In Library</Badge>
+                          )}
+                          {!item.downloaded && !item.id && (
+                            <Badge variant="outline" className="text-muted-foreground">
+                              Not available for streaming
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground md:gap-x-3">
+                        {item.category && <span>{item.category}</span>}
+                        {item.release_date && (
+                          <span className="inline-flex items-center gap-1">
+                            <Calendar className="size-3" />
+                            {item.release_date}
+                          </span>
+                        )}
+                        {item.rating && Number(item.rating) > 0 && (
+                          <span className="inline-flex items-center gap-0.5">
+                            <Star className="size-3 fill-amber-400 text-amber-400" />
+                            {item.rating}
+                          </span>
+                        )}
+                        {detailShow && (
+                          <span>
+                            {detailShow.season_count} season
+                            {detailShow.season_count === 1 ? "" : "s"} &middot;{" "}
+                            {detailShow.episode_count} episodes
+                          </span>
+                        )}
+                      </div>
+
+                      {item.plot && (
+                        <p className="hidden text-sm leading-relaxed text-muted-foreground md:block">
+                          {item.plot}
+                        </p>
+                      )}
+
+                      <div className="hidden space-y-1 pt-1 text-xs text-muted-foreground md:block">
+                        {item.genre && (
+                          <div>
+                            <span className="font-medium text-foreground">
+                              Genre:
+                            </span>{" "}
+                            {item.genre}
+                          </div>
+                        )}
+                        {item.director && (
+                          <div>
+                            <span className="font-medium text-foreground">
+                              Director:
+                            </span>{" "}
+                            {item.director}
+                          </div>
+                        )}
+                        {item.cast && (
+                          <div>
+                            <span className="font-medium text-foreground">
+                              Cast:
+                            </span>{" "}
+                            {item.cast}
+                          </div>
                         )}
                       </div>
                     </div>
+                  </div>
 
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                      {item.category && <span>{item.category}</span>}
-                      {item.release_date && (
-                        <span className="inline-flex items-center gap-1">
-                          <Calendar className="size-3" />
-                          {item.release_date}
-                        </span>
-                      )}
-                      {item.rating && Number(item.rating) > 0 && (
-                        <span className="inline-flex items-center gap-0.5">
-                          <Star className="size-3 fill-amber-400 text-amber-400" />
-                          {item.rating}
-                        </span>
-                      )}
-                      {detailShow && (
-                        <span>
-                          {detailShow.season_count} season
-                          {detailShow.season_count === 1 ? "" : "s"} &middot;{" "}
-                          {detailShow.episode_count} episodes
-                        </span>
-                      )}
-                    </div>
+                  {item.plot && (
+                    <p className="text-sm leading-relaxed text-muted-foreground md:hidden">
+                      {item.plot}
+                    </p>
+                  )}
 
-                    {item.plot && (
-                      <p className="text-sm leading-relaxed text-muted-foreground">
-                        {item.plot}
-                      </p>
-                    )}
-
-                    <div className="space-y-1 pt-1 text-xs text-muted-foreground">
+                  {(item.genre || item.director || item.cast) && (
+                    <div className="space-y-1 text-xs text-muted-foreground md:hidden">
                       {item.genre && (
                         <div>
                           <span className="font-medium text-foreground">
@@ -771,12 +831,13 @@ export function LibraryBrowser({
                         </div>
                       )}
                     </div>
-                  </div>
+                  )}
                 </CardContent>
               </Card>
 
               {isSeries && detailShow && (
                 <div className="space-y-4">
+                  <Separator />
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-lg font-semibold tracking-tight">
@@ -784,36 +845,84 @@ export function LibraryBrowser({
                       </h2>
                       {detailShow.id &&
                         activeSeason !== null &&
-                        episodes.some((ep) => !ep.downloaded) && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            className="h-7 text-xs"
-                            disabled={actionBusy === `season:${activeSeason}`}
-                            onClick={() =>
-                              queueSeasonDownload(detailShow.id, activeSeason)
-                            }
-                          >
-                            <Download className="size-3.5" />
-                            {actionBusy === `season:${activeSeason}`
-                              ? "Queueing..."
-                              : `Download Season ${activeSeason} (${episodes.filter((ep) => !ep.downloaded).length})`}
-                          </Button>
-                        )}
+                        episodes.some((ep) => !ep.downloaded && Boolean(ep.id)) && (() => {
+                          const downloadableCount = episodes.filter(
+                            (ep) => !ep.downloaded && Boolean(ep.id)
+                          ).length;
+                          return (
+                            <AlertDialog>
+                              <AlertDialogTrigger asChild>
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  className="h-7 text-xs"
+                                  disabled={actionBusy === `season:${activeSeason}`}
+                                >
+                                  <Download className="size-3.5" />
+                                  {actionBusy === `season:${activeSeason}`
+                                    ? "Queueing..."
+                                    : `Download Season ${activeSeason} (${downloadableCount})`}
+                                </Button>
+                              </AlertDialogTrigger>
+                              <AlertDialogContent>
+                                <AlertDialogHeader>
+                                  <AlertDialogTitle>
+                                    Download Season {activeSeason}?
+                                  </AlertDialogTitle>
+                                  <AlertDialogDescription>
+                                    Queue {downloadableCount} missing episode
+                                    {downloadableCount === 1 ? "" : "s"} of{" "}
+                                    <strong>{detailShow.name}</strong> (Season{" "}
+                                    {activeSeason}) for download?
+                                  </AlertDialogDescription>
+                                </AlertDialogHeader>
+                                <AlertDialogFooter>
+                                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                                  <AlertDialogAction
+                                    onClick={() =>
+                                      queueSeasonDownload(
+                                        detailShow.id,
+                                        activeSeason
+                                      )
+                                    }
+                                  >
+                                    Download {downloadableCount} Episode
+                                    {downloadableCount === 1 ? "" : "s"}
+                                  </AlertDialogAction>
+                                </AlertDialogFooter>
+                              </AlertDialogContent>
+                            </AlertDialog>
+                          );
+                        })()}
                     </div>
                     {detailShow.seasons.length > 0 && (
-                      <Tabs
-                        value={String(activeSeason ?? "")}
-                        onValueChange={(v) => setActiveSeason(Number(v))}
-                      >
-                        <TabsList className="h-auto flex-wrap">
+                      <>
+                        <select
+                          aria-label="Select season"
+                          value={String(activeSeason ?? "")}
+                          onChange={(e) => setActiveSeason(Number(e.target.value))}
+                          className="h-8 shrink-0 rounded-md border border-input bg-background px-2 text-xs shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:hidden"
+                        >
                           {detailShow.seasons.map((s) => (
-                            <TabsTrigger key={s} value={String(s)}>
+                            <option key={s} value={String(s)}>
                               Season {s}
-                            </TabsTrigger>
+                            </option>
                           ))}
-                        </TabsList>
-                      </Tabs>
+                        </select>
+                        <Tabs
+                          value={String(activeSeason ?? "")}
+                          onValueChange={(v) => setActiveSeason(Number(v))}
+                          className="hidden md:block"
+                        >
+                          <TabsList className="h-auto flex-wrap">
+                            {detailShow.seasons.map((s) => (
+                              <TabsTrigger key={s} value={String(s)}>
+                                Season {s}
+                              </TabsTrigger>
+                            ))}
+                          </TabsList>
+                        </Tabs>
+                      </>
                     )}
                   </div>
 
@@ -838,7 +947,7 @@ export function LibraryBrowser({
                     <div className="grid gap-2.5">
                       {episodes.map((ep) => (
                         <Card key={`${ep.season_num}:${ep.episode_num}`}>
-                          <CardHeader className="flex-row items-start justify-between gap-2 pb-2">
+                          <CardHeader className="flex-col items-stretch gap-2 pb-2 md:flex-row md:items-start md:justify-between">
                             <div className="min-w-0">
                               <CardTitle className="text-sm font-semibold">
                                 <span className="mr-2 font-mono text-xs text-muted-foreground">
@@ -847,7 +956,7 @@ export function LibraryBrowser({
                                 {ep.title}
                               </CardTitle>
                             </div>
-                            <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground md:shrink-0">
                               {ep.air_date && <span>{ep.air_date}</span>}
                               {ep.duration && (
                                 <span className="inline-flex items-center gap-0.5">
@@ -861,14 +970,12 @@ export function LibraryBrowser({
                                   {ep.rating}
                                 </span>
                               )}
-                              {ep.downloaded ? (
-                                <Badge variant="success" className="gap-1">
-                                  <CheckCircle2 className="size-3" />
-                                  Downloaded
-                                </Badge>
-                              ) : (
-                                <Badge variant="outline" className="text-[11px]">
-                                  Not downloaded
+                              {!ep.downloaded && !ep.id && (
+                                <Badge
+                                  variant="outline"
+                                  className="text-[11px] text-muted-foreground"
+                                >
+                                  Not available
                                 </Badge>
                               )}
                               {ep.downloaded && ep.rel_path && (
@@ -927,7 +1034,7 @@ export function LibraryBrowser({
                                   </AlertDialog>
                                 </>
                               )}
-                              {detailShow.id && (
+                              {detailShow.id && !ep.downloaded && ep.id && (
                                 <Button
                                   size="sm"
                                   variant="outline"
@@ -947,7 +1054,7 @@ export function LibraryBrowser({
                                   }
                                 >
                                   <Download className="size-3" />
-                                  {ep.downloaded ? "Re-dl" : "Download"}
+                                  Download
                                 </Button>
                               )}
                             </div>
@@ -974,30 +1081,15 @@ export function LibraryBrowser({
 
   // Library List View
   return (
-    <div className="space-y-5">
+    <div className="space-y-3 md:space-y-5">
       <div>
         <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
           <Library className="size-5 text-muted-foreground" />
           Media Library
         </h1>
-        <p className="mt-0.5 text-sm text-muted-foreground">
-          Browse bookmarked shows, movies, and episodes via{" "}
-          <code className="rounded bg-muted px-1 py-0.5 text-xs">
-            /api/shows/*
-          </code>
-          ,{" "}
-          <code className="rounded bg-muted px-1 py-0.5 text-xs">
-            /api/movies/*
-          </code>
-          , and{" "}
-          <code className="rounded bg-muted px-1 py-0.5 text-xs">
-            /api/library/episodes/search
-          </code>
-          .
-        </p>
       </div>
 
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2 md:gap-3">
         <Tabs
           value={searchMode}
           onValueChange={(v) => {
@@ -1005,6 +1097,7 @@ export function LibraryBrowser({
             setQueryInput("");
             setQuery("");
           }}
+          className="hidden md:block"
         >
           <TabsList>
             <TabsTrigger value="titles">Titles</TabsTrigger>
@@ -1014,44 +1107,48 @@ export function LibraryBrowser({
         </Tabs>
 
         {searchMode !== "orphans" && (
-          <div className="relative min-w-[200px] flex-1">
-            <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
-            <Input
-              type="search"
-              value={queryInput}
-              onChange={(e) => setQueryInput(e.target.value)}
-              placeholder={
-                searchMode === "episodes"
-                  ? "Search episode titles or plots (min 2 chars)..."
-                  : "Filter library titles..."
-              }
-              className="pl-8"
-            />
-          </div>
-        )}
+          <div className="flex w-full min-w-0 flex-1 flex-nowrap items-center gap-2">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
+              <Input
+                type="search"
+                value={queryInput}
+                onChange={(e) => setQueryInput(e.target.value)}
+                placeholder={
+                  searchMode === "episodes"
+                    ? "Search episode titles or plots (min 2 chars)..."
+                    : "Filter library titles..."
+                }
+                className="pl-8"
+              />
+            </div>
 
-        {searchMode === "titles" && (
-          <>
-            <Tabs
-              value={typeFilter}
-              onValueChange={(v) => setTypeFilter(v as LibTypeFilter)}
-            >
-              <TabsList>
-                <TabsTrigger value="all">All</TabsTrigger>
-                <TabsTrigger value="series">TV Shows</TabsTrigger>
-                <TabsTrigger value="movie">Movies</TabsTrigger>
-              </TabsList>
-            </Tabs>
-            <Button
-              variant={downloadedOnly ? "default" : "outline"}
-              size="sm"
-              className="h-9"
-              onClick={() => setDownloadedOnly((d) => !d)}
-            >
-              <HardDrive />
-              Downloaded Only
-            </Button>
-          </>
+            {searchMode === "titles" && (
+              <>
+                <select
+                  aria-label="Filter library type"
+                  value={typeFilter}
+                  onChange={(e) => setTypeFilter(e.target.value as LibTypeFilter)}
+                  className="h-9 shrink-0 rounded-md border border-input bg-background px-2 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                >
+                  <option value="all">All</option>
+                  <option value="series">TV Shows</option>
+                  <option value="movie">Movies</option>
+                </select>
+                <Button
+                  variant={downloadedOnly ? "default" : "outline"}
+                  size="sm"
+                  className="h-9 shrink-0 px-2.5 md:px-3"
+                  onClick={() => setDownloadedOnly((d) => !d)}
+                  aria-label="Downloaded Only"
+                  title="Downloaded Only"
+                >
+                  <HardDrive />
+                  <span className="hidden md:inline">Downloaded Only</span>
+                </Button>
+              </>
+            )}
+          </div>
         )}
       </div>
 

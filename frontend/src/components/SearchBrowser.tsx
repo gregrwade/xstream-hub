@@ -88,7 +88,11 @@ export function SearchBrowser({
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [offset, setOffset] = useState(0);
 
-  const [facetsOpen, setFacetsOpen] = useState(true);
+  const [facetsOpen, setFacetsOpen] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? !window.matchMedia("(max-width: 767px)").matches
+      : true
+  );
   const [activeFacet, setActiveFacet] = useState<FacetField>("categories");
   const [facetSearch, setFacetSearch] = useState("");
   const [facetValues, setFacetValues] = useState<FacetValue[]>([]);
@@ -282,19 +286,8 @@ export function SearchBrowser({
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
             <Search className="size-5 text-muted-foreground" />
-            Search &amp; Facet Browser
+            Search and Filter
           </h1>
-          <p className="mt-0.5 text-sm text-muted-foreground">
-            Explore your IPTV catalog and Media Library via{" "}
-            <code className="rounded bg-muted px-1 py-0.5 text-xs">
-              /api/search
-            </code>{" "}
-            and{" "}
-            <code className="rounded bg-muted px-1 py-0.5 text-xs">
-              /api/facets
-            </code>
-            .
-          </p>
         </div>
 
         <Button
@@ -308,8 +301,8 @@ export function SearchBrowser({
       </div>
 
       {/* Controls Row */}
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative min-w-[220px] flex-1">
+      <div className="flex flex-nowrap items-center gap-2 md:gap-3">
+        <div className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
           <Input
             type="search"
@@ -326,24 +319,24 @@ export function SearchBrowser({
           />
         </div>
 
-        <Tabs
+        <select
+          aria-label="Filter media type"
           value={mediaType}
-          onValueChange={(v) => {
-            setMediaType(v as MediaTypeFilter);
+          onChange={(e) => {
+            setMediaType(e.target.value as MediaTypeFilter);
             setOffset(0);
           }}
+          className="h-9 shrink-0 rounded-md border border-input bg-background px-2 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
-          <TabsList>
-            <TabsTrigger value="all">All</TabsTrigger>
-            <TabsTrigger value="series">Series</TabsTrigger>
-            <TabsTrigger value="movie">Movies</TabsTrigger>
-          </TabsList>
-        </Tabs>
+          <option value="all">All</option>
+          <option value="series">Series</option>
+          <option value="movie">Movies</option>
+        </select>
 
         <Button
           variant={inLibrary ? "default" : "outline"}
           size="sm"
-          className="h-9"
+          className="hidden h-9 shrink-0 md:inline-flex"
           onClick={() => {
             setInLibrary((v) => !v);
             setOffset(0);

@@ -1,11 +1,7 @@
 import { useMemo, useState } from "react";
 import {
-  Activity,
   BookmarkPlus,
-  CheckCircle2,
-  Clock,
   Download,
-  Gauge,
   Library,
   Play,
   RotateCcw,
@@ -16,7 +12,7 @@ import {
 } from "lucide-react";
 import { useEventStream } from "@/hooks/useEventStream";
 import type { DownloadJob, DownloadsEventPayload } from "@/lib/types";
-import { cn, formatSpeed } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -162,13 +158,6 @@ export function DownloadManager() {
             <Download className="size-5 text-muted-foreground" />
             Download Manager
           </h1>
-          <p className="mt-0.5 text-sm text-muted-foreground">
-            Real-time queue updates over Server-Sent Events (
-            <code className="rounded bg-muted px-1 py-0.5 text-xs">
-              /api/v1/events
-            </code>
-            ).
-          </p>
         </div>
 
         <Badge
@@ -212,47 +201,6 @@ export function DownloadManager() {
           </Button>
         </Alert>
       )}
-
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Card>
-          <CardHeader className="flex-row items-center justify-between pb-1">
-            <CardDescription>Active</CardDescription>
-            <Activity className="size-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats.active}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="flex-row items-center justify-between pb-1">
-            <CardDescription>Queued</CardDescription>
-            <Clock className="size-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats.queued}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="flex-row items-center justify-between pb-1">
-            <CardDescription>Completed</CardDescription>
-            <CheckCircle2 className="size-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats.completed}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="flex-row items-center justify-between pb-1">
-            <CardDescription>Total Speed</CardDescription>
-            <Gauge className="size-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {formatSpeed(stats.totalSpeed)}
-            </div>
-          </CardContent>
-        </Card>
-      </div>
 
       <Separator />
 

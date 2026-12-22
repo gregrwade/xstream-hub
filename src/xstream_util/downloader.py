@@ -334,9 +334,22 @@ def cancel_download_job(state_dir: Path, token: str) -> dict[str, Any]:
         return job
 
     pid = job.get("pid")
+    was_queued = job.get("status") == "queued"
+    dest_path = Path(str(job["path"])) if job.get("path") else None
+    has_partial_file = bool(
+        job.get("bytes_written")
+        or job.get("resumed_from")
+        or (dest_path is not None and dest_path.exists())
+    )
     job["status"] = "cancelled"
     job["updated_at"] = _utc_now_iso()
-    _write_job(job_file, job)
+
+    if was_queued and not has_partial_file:
+        # Never started downloading: remove queued record immediately instead of leaving Resume/Delete.
+        job_file.unlink(missing_ok=True)
+        job["removed"] = True
+    else:
+        _write_job(job_file, job)
 
     if _is_pid_alive(pid):
         try:
@@ -436,11 +449,13 @@ def _run_worker(job_file: Path) -> int:
         return 0
 
     def _should_cancel() -> bool:
-        if cancelled_flag:
+        if cancelled_flag or not job_file.is_file():
             return True
         try:
             latest = _read_job(job_file)
             return latest.get("status") == "cancelled"
+        except FileNotFoundError:
+            return True
         except (OSError, json.JSONDecodeError):
             return False
 
@@ -451,9 +466,10 @@ def _run_worker(job_file: Path) -> int:
     try:
         while True:
             if _should_cancel():
-                job["status"] = "cancelled"
-                job["updated_at"] = _utc_now_iso()
-                _write_job(job_file, job)
+                if job_file.is_file():
+                    job["status"] = "cancelled"
+                    job["updated_at"] = _utc_now_iso()
+                    _write_job(job_file, job)
                 return 0
             try:
                 fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -469,9 +485,10 @@ def _run_worker(job_file: Path) -> int:
                 time.sleep(0.05)
 
         if _should_cancel():
-            job["status"] = "cancelled"
-            job["updated_at"] = _utc_now_iso()
-            _write_job(job_file, job)
+            if job_file.is_file():
+                job["status"] = "cancelled"
+                job["updated_at"] = _utc_now_iso()
+                _write_job(job_file, job)
             return 0
 
         job["status"] = "downloading"
@@ -558,10 +575,11 @@ def _run_worker(job_file: Path) -> int:
             )
             return 0
         except InterruptedError:
-            job["status"] = "cancelled"
-            job["speed_bps"] = 0.0
-            job["updated_at"] = _utc_now_iso()
-            _write_job(job_file, job)
+            if job_file.is_file():
+                job["status"] = "cancelled"
+                job["speed_bps"] = 0.0
+                job["updated_at"] = _utc_now_iso()
+                _write_job(job_file, job)
             worker_logger.info(
                 "Download cancelled: token=%s file=%s",
                 job["token"],
