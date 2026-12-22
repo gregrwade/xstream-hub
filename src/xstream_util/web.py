@@ -266,177 +266,33 @@ def create_app(service: XstreamService | None = None) -> Any:
         except ValueError:
             return 0.0
 
-    _BROWSER_SAFE_AUDIO_CODECS = frozenset({"aac", "mp3", "opus", "vorbis", "flac"})
-    _REMUX_EXTENSIONS = frozenset({".mkv", ".avi", ".mov", ".ts"})
-
-    def _probe_media_streams(
-        target: str | Path,
-        *,
-        user_agent: str | None = None,
-    ) -> dict[str, Any]:
-        """Probe duration, video codec, audio codec, and audio channels in one ffprobe call."""
-        empty: dict[str, Any] = {
-            "duration_sec": None,
-            "video_codec": None,
-            "audio_codec": None,
-            "audio_channels": None,
-        }
+    def _probe_media_duration(target: Path) -> float | None:
         ffprobe_bin = shutil.which("ffprobe")
         if not ffprobe_bin:
-            return empty
-        cmd = [ffprobe_bin, "-v", "error"]
-        if user_agent:
-            cmd.extend(["-user_agent", str(user_agent)])
-        cmd.extend(
-            [
-                "-show_entries",
-                "format=duration:stream=codec_type,codec_name,channels",
-                "-of",
-                "json",
-                str(target),
-            ]
-        )
+            return None
         try:
             res = subprocess.run(
-                cmd,
+                [
+                    ffprobe_bin,
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    str(target),
+                ],
                 capture_output=True,
                 text=True,
-                timeout=8,
+                timeout=5,
                 check=False,
             )
-            if res.returncode != 0 or not res.stdout.strip():
-                return empty
-            data = json.loads(res.stdout)
-        except (OSError, TypeError, ValueError, json.JSONDecodeError, subprocess.TimeoutExpired):
-            return empty
-
-        if isinstance(data, (int, float)):
-            val = float(data)
-            return {**empty, "duration_sec": val if val > 0.0 else None}
-        if not isinstance(data, dict):
-            return empty
-
-        duration_sec: float | None = None
-        fmt_dur = (data.get("format") or {}).get("duration")
-        if fmt_dur is not None:
-            try:
-                val = float(fmt_dur)
-                if val > 0.0:
-                    duration_sec = val
-            except (TypeError, ValueError):
-                pass
-
-        video_codec: str | None = None
-        audio_codec: str | None = None
-        audio_channels: int | None = None
-        for st in data.get("streams") or []:
-            st_type = str(st.get("codec_type") or "").lower()
-            cname = str(st.get("codec_name") or "").lower() or None
-            if st_type == "video" and video_codec is None:
-                video_codec = cname
-            elif st_type == "audio" and audio_codec is None:
-                audio_codec = cname
-                ch = st.get("channels")
-                if ch is not None:
-                    try:
-                        audio_channels = int(ch)
-                    except (TypeError, ValueError):
-                        audio_channels = None
-
-        return {
-            "duration_sec": duration_sec,
-            "video_codec": video_codec,
-            "audio_codec": audio_codec,
-            "audio_channels": audio_channels,
-        }
-
-    def _evaluate_playback_mode(
-        *,
-        ext: str,
-        probe: dict[str, Any],
-        transcode_param: str | None,
-        has_ffmpeg: bool,
-        is_remote: bool = False,
-    ) -> dict[str, Any]:
-        """Decide whether to direct stream, remux container (copy audio), or transcode audio to AAC."""
-        audio_codec = probe.get("audio_codec")
-        audio_channels = probe.get("audio_channels")
-        ch_desc = f"{audio_channels} ch" if audio_channels else "unknown ch"
-        codec_desc = audio_codec or "unknown"
-
-        needs_audio_transcode = False
-        audio_reason = ""
-        if audio_codec is not None:
-            if audio_codec not in _BROWSER_SAFE_AUDIO_CODECS:
-                needs_audio_transcode = True
-                audio_reason = f"Audio is {codec_desc} ({ch_desc}); converting to stereo AAC"
-            elif audio_channels is not None and audio_channels > 2:
-                needs_audio_transcode = True
-                audio_reason = f"Audio is {codec_desc} ({ch_desc}); downmixing to stereo AAC"
-            else:
-                audio_reason = f"Audio is browser-compatible {codec_desc} ({ch_desc}); copying without conversion"
-
-        if not has_ffmpeg:
-            return {
-                "will_transcode": False,
-                "needs_remux": False,
-                "needs_audio_transcode": False,
-                "mode": "direct",
-                "reason": "ffmpeg unavailable; direct stream",
-            }
-
-        if transcode_param == "0":
-            return {
-                "will_transcode": False,
-                "needs_remux": False,
-                "needs_audio_transcode": False,
-                "mode": "direct",
-                "reason": "Direct stream forced",
-            }
-
-        if transcode_param == "1":
-            return {
-                "will_transcode": True,
-                "needs_remux": True,
-                "needs_audio_transcode": True,
-                "mode": "transcode",
-                "reason": "AAC transcode forced",
-            }
-
-        needs_container_remux = is_remote or ext in _REMUX_EXTENSIONS
-        if needs_audio_transcode:
-            return {
-                "will_transcode": True,
-                "needs_remux": True,
-                "needs_audio_transcode": True,
-                "mode": "transcode",
-                "reason": audio_reason,
-            }
-        if needs_container_remux:
-            # Unknown/unprobeable audio codec defaults safely to AAC transcode.
-            if audio_codec is None:
-                return {
-                    "will_transcode": True,
-                    "needs_remux": True,
-                    "needs_audio_transcode": True,
-                    "mode": "transcode",
-                    "reason": "Audio codec unknown; converting to stereo AAC for compatibility",
-                }
-            return {
-                "will_transcode": True,
-                "needs_remux": True,
-                "needs_audio_transcode": False,
-                "mode": "remux",
-                "reason": audio_reason,
-            }
-
-        return {
-            "will_transcode": False,
-            "needs_remux": False,
-            "needs_audio_transcode": False,
-            "mode": "direct",
-            "reason": audio_reason or f"Direct {ext or 'media'} stream",
-        }
+            if res.returncode == 0 and res.stdout.strip():
+                val = float(res.stdout.strip())
+                return val if val > 0.0 else None
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None
+        return None
 
     def _stream_via_ffmpeg(cmd: list[str]) -> Response:
         proc = subprocess.Popen(
@@ -466,37 +322,6 @@ def create_app(service: XstreamService | None = None) -> Any:
 
         return Response(_generate(), mimetype="video/mp4")
 
-    def _build_ffmpeg_mp4_cmd(
-        ffmpeg_bin: str,
-        source: str,
-        *,
-        transcode_audio: bool,
-        start_sec: float = 0.0,
-        user_agent: str | None = None,
-    ) -> list[str]:
-        cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "error"]
-        if user_agent:
-            cmd.extend(["-user_agent", str(user_agent)])
-        if start_sec > 0:
-            cmd.extend(["-noaccurate_seek", "-ss", f"{start_sec:.3f}"])
-        cmd.extend(["-i", source, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy"])
-        if transcode_audio:
-            cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ac", "2"])
-        else:
-            cmd.extend(["-c:a", "copy"])
-        if start_sec > 0:
-            cmd.extend(["-avoid_negative_ts", "make_zero"])
-        cmd.extend(
-            [
-                "-f",
-                "mp4",
-                "-movflags",
-                "frag_keyframe+empty_moov+default_base_moof",
-                "pipe:1",
-            ]
-        )
-        return cmd
-
     def _stream_live_token(
         token: str,
         *,
@@ -507,30 +332,26 @@ def create_app(service: XstreamService | None = None) -> Any:
         ffmpeg_bin = shutil.which("ffmpeg")
         if not ffmpeg_bin:
             raise ProviderError("ffmpeg is required for live stream preview")
-        ua = str(target["user_agent"]) if target.get("user_agent") else None
-        if transcode_param == "1":
-            transcode_audio = True
-        elif transcode_param == "0":
-            transcode_audio = False
+        cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "error"]
+        if target.get("user_agent"):
+            cmd.extend(["-user_agent", str(target["user_agent"])])
+        if start_sec > 0:
+            cmd.extend(["-noaccurate_seek", "-ss", f"{start_sec:.3f}"])
+        cmd.extend(["-i", target["url"], "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy"])
+        if transcode_param == "0":
+            cmd.extend(["-c:a", "copy"])
         else:
-            probe = _probe_media_streams(target["url"], user_agent=ua)
-            plan = _evaluate_playback_mode(
-                ext=Path(str(target.get("slug_filename") or "")).suffix.lower(),
-                probe=probe,
-                transcode_param=transcode_param,
-                has_ffmpeg=True,
-                is_remote=True,
-            )
-            transcode_audio = bool(plan["needs_audio_transcode"])
-            # If ffprobe couldn't inspect the remote stream, stay safe and transcode to AAC.
-            if probe.get("audio_codec") is None:
-                transcode_audio = True
-        cmd = _build_ffmpeg_mp4_cmd(
-            ffmpeg_bin,
-            str(target["url"]),
-            transcode_audio=transcode_audio,
-            start_sec=start_sec,
-            user_agent=ua,
+            cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ac", "2"])
+        if start_sec > 0:
+            cmd.extend(["-avoid_negative_ts", "make_zero"])
+        cmd.extend(
+            [
+                "-f",
+                "mp4",
+                "-movflags",
+                "frag_keyframe+empty_moov+default_base_moof",
+                "pipe:1",
+            ]
         )
         return _stream_via_ffmpeg(cmd)
 
@@ -553,24 +374,39 @@ def create_app(service: XstreamService | None = None) -> Any:
         transcode_param = request.args.get("transcode")
         start_sec = _parse_start_seconds(request.args.get("start"))
         ffmpeg_bin = shutil.which("ffmpeg")
-        probe = (
-            _probe_media_streams(target)
-            if (ffmpeg_bin and transcode_param not in ("0", "1"))
-            else {}
+        should_transcode = bool(
+            ffmpeg_bin
+            and transcode_param != "0"
+            and (transcode_param == "1" or ext in (".mkv", ".avi", ".mov", ".ts"))
         )
-        plan = _evaluate_playback_mode(
-            ext=ext,
-            probe=probe,
-            transcode_param=transcode_param,
-            has_ffmpeg=bool(ffmpeg_bin),
-            is_remote=False,
-        )
-        if plan["will_transcode"] and ffmpeg_bin:
-            cmd = _build_ffmpeg_mp4_cmd(
-                ffmpeg_bin,
-                str(target),
-                transcode_audio=bool(plan["needs_audio_transcode"]),
-                start_sec=start_sec,
+        if should_transcode and ffmpeg_bin:
+            cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "error"]
+            if start_sec > 0:
+                cmd.extend(["-noaccurate_seek", "-ss", f"{start_sec:.3f}"])
+            cmd.extend(
+                [
+                    "-i",
+                    str(target),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "0:a:0?",
+                    "-c:v",
+                    "copy",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    "-ac",
+                    "2",
+                    "-avoid_negative_ts",
+                    "make_zero",
+                    "-f",
+                    "mp4",
+                    "-movflags",
+                    "frag_keyframe+empty_moov+default_base_moof",
+                    "pipe:1",
+                ]
             )
             return _stream_via_ffmpeg(cmd)
 
@@ -991,29 +827,20 @@ def create_app(service: XstreamService | None = None) -> Any:
         ext = target.suffix.lower()
         transcode_param = request.args.get("transcode")
         has_ffmpeg = bool(shutil.which("ffmpeg"))
-        probe = _probe_media_streams(target) if has_ffmpeg else {}
-        plan = _evaluate_playback_mode(
-            ext=ext,
-            probe=probe,
-            transcode_param=transcode_param,
-            has_ffmpeg=has_ffmpeg,
-            is_remote=False,
+        will_transcode = bool(
+            has_ffmpeg
+            and transcode_param != "0"
+            and (transcode_param == "1" or ext in (".mkv", ".avi", ".mov", ".ts"))
         )
+        duration_sec = _probe_media_duration(target) if will_transcode else None
         return jsonify(
             {
                 "rel_path": rel_path,
                 "filename": target.name,
                 "ext": ext,
                 "has_ffmpeg": has_ffmpeg,
-                "will_transcode": plan["will_transcode"],
-                "needs_remux": plan["needs_remux"],
-                "needs_audio_transcode": plan["needs_audio_transcode"],
-                "mode": plan["mode"],
-                "transcode_reason": plan["reason"],
-                "video_codec": probe.get("video_codec"),
-                "audio_codec": probe.get("audio_codec"),
-                "audio_channels": probe.get("audio_channels"),
-                "duration_sec": probe.get("duration_sec"),
+                "will_transcode": will_transcode,
+                "duration_sec": duration_sec,
             }
         )
 
@@ -1023,40 +850,17 @@ def create_app(service: XstreamService | None = None) -> Any:
         target = svc.resolve_stream_target(token)
         transcode_param = request.args.get("transcode")
         has_ffmpeg = bool(shutil.which("ffmpeg"))
-        ua = str(target["user_agent"]) if target.get("user_agent") else None
         filename = str(target.get("slug_filename") or token)
         ext = Path(filename).suffix.lower()
-        probe = _probe_media_streams(target["url"], user_agent=ua) if has_ffmpeg else {}
-        plan = _evaluate_playback_mode(
-            ext=ext,
-            probe=probe,
-            transcode_param=transcode_param,
-            has_ffmpeg=has_ffmpeg,
-            is_remote=True,
-        )
-        if (
-            has_ffmpeg
-            and transcode_param not in ("0", "1")
-            and probe.get("audio_codec") is None
-        ):
-            plan["needs_audio_transcode"] = True
-            plan["mode"] = "transcode"
-            plan["reason"] = "Could not detect remote audio codec; converting to stereo AAC"
+        will_transcode = bool(has_ffmpeg and transcode_param != "0")
         return jsonify(
             {
                 "token": token,
                 "filename": filename,
                 "ext": ext,
                 "has_ffmpeg": has_ffmpeg,
-                "will_transcode": plan["will_transcode"],
-                "needs_remux": plan["needs_remux"],
-                "needs_audio_transcode": plan["needs_audio_transcode"],
-                "mode": plan["mode"],
-                "transcode_reason": plan["reason"],
-                "video_codec": probe.get("video_codec"),
-                "audio_codec": probe.get("audio_codec"),
-                "audio_channels": probe.get("audio_channels"),
-                "duration_sec": probe.get("duration_sec"),
+                "will_transcode": will_transcode,
+                "duration_sec": None,
             }
         )
 

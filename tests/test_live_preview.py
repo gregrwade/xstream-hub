@@ -137,9 +137,8 @@ class TestLiveStreamPreview(unittest.TestCase):
                     self.assertEqual(query_stream_resp.mimetype, "video/mp4")
                     self.assertEqual(query_stream_resp.get_data(), b"fmp4-bytes")
 
-                ffmpeg_cmds = [c for c in captured_cmds if "mp4" in c]
-                self.assertEqual(len(ffmpeg_cmds), 2)
-                cmd = ffmpeg_cmds[0]
+                self.assertEqual(len(captured_cmds), 2)
+                cmd = captured_cmds[0]
                 self.assertIn("-user_agent", cmd)
                 self.assertIn("TestAgent/1.0", cmd)
                 self.assertTrue(any("testuser/testpass/101" in part for part in cmd))

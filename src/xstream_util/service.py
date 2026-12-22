@@ -1558,27 +1558,40 @@ class XstreamService:
         ep_map: dict[tuple[int, int], dict[str, Any]] = {}
 
         lib_eps = self.catalog_db.list_library_episodes(slug)
-        if not lib_eps:
-            guide = self.catalog_db.get_episode_guide(slug, max_age=None)
-            if guide and not guide.get("not_found"):
-                lib_eps = guide.get("episodes", [])
-        for ep in lib_eps:
+        guide = self.catalog_db.get_episode_guide(slug, max_age=None)
+        guide_eps = (
+            guide.get("episodes", [])
+            if (guide and not guide.get("not_found"))
+            else []
+        )
+        # Seed from library_episodes first, then overlay cached TVMaze guide so
+        # clean titles/plots/ratings and upcoming/unavailable episodes are never lost
+        # after removing and re-bookmarking a show.
+        for ep in (*lib_eps, *guide_eps):
             s_num = ep.get("season_num")
             e_num = ep.get("episode_num")
             if s_num is None or e_num is None:
                 continue
             key = (int(s_num), int(e_num))
-            ep_map[key] = {
-                "id": None,
-                "season_num": key[0],
-                "episode_num": key[1],
-                "title": ep.get("title") or f"Episode {key[1]}",
-                "container_extension": None,
-                "duration": ep.get("duration"),
-                "air_date": ep.get("air_date"),
-                "plot": ep.get("plot"),
-                "rating": ep.get("rating"),
-            }
+            existing = ep_map.get(key)
+            if existing is None:
+                ep_map[key] = {
+                    "id": None,
+                    "season_num": key[0],
+                    "episode_num": key[1],
+                    "title": ep.get("title") or f"Episode {key[1]}",
+                    "container_extension": None,
+                    "duration": ep.get("duration"),
+                    "air_date": ep.get("air_date"),
+                    "plot": ep.get("plot"),
+                    "rating": ep.get("rating"),
+                }
+            else:
+                if ep.get("title"):
+                    existing["title"] = ep["title"]
+                for field in ("duration", "air_date", "plot", "rating"):
+                    if ep.get(field):
+                        existing[field] = ep[field]
 
         if item_id and item_id != slug:
             prov_eps = self.catalog_db.get_provider_episodes(self.provider_name, item_id)

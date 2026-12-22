@@ -26,13 +26,6 @@ interface MediaInfoResponse {
   ext: string;
   has_ffmpeg: boolean;
   will_transcode: boolean;
-  needs_remux?: boolean;
-  needs_audio_transcode?: boolean;
-  mode?: "direct" | "remux" | "transcode";
-  transcode_reason?: string;
-  video_codec?: string | null;
-  audio_codec?: string | null;
-  audio_channels?: number | null;
   duration_sec: number | null;
 }
 
@@ -142,16 +135,6 @@ export function MediaPreview({
   }, [relPath, streamToken, isRemote, transcodeOverride]);
 
   const willTranscode = Boolean(info?.will_transcode);
-  const needsAudioTranscode = Boolean(info?.needs_audio_transcode);
-  const playbackMode =
-    info?.mode ??
-    (needsAudioTranscode ? "transcode" : willTranscode ? "remux" : "direct");
-  const modeLabel =
-    playbackMode === "transcode"
-      ? "AAC Transcode"
-      : playbackMode === "remux"
-        ? "Remux (Copy Audio)"
-        : "Direct Stream";
   const duration = info?.duration_sec ?? null;
   const displayPos =
     draggingValue !== null ? draggingValue : baseOffset + currentTime;
@@ -188,8 +171,7 @@ export function MediaPreview({
   }
 
   const displayTitle = title || info?.filename || relPath || "Stream";
-  const displaySub =
-    info?.transcode_reason || relPath || (streamToken ? `token: ${streamToken}` : "");
+  const displaySub = relPath || (streamToken ? `token: ${streamToken}` : "");
 
   return (
     <div className={cn("space-y-4", expanded && "space-y-2")}>
@@ -210,10 +192,10 @@ export function MediaPreview({
               size="sm"
               className="h-8"
               onClick={() =>
-                setTranscodeOverride(needsAudioTranscode ? "0" : "1")
+                setTranscodeOverride(willTranscode ? "0" : "1")
               }
             >
-              {needsAudioTranscode
+              {willTranscode
                 ? isRemote
                   ? "Copy Audio"
                   : "Switch to Direct Stream"
@@ -275,7 +257,7 @@ export function MediaPreview({
             {displaySub && (
               <CardDescription
                 className={cn(
-                  "truncate text-xs",
+                  "truncate font-mono text-xs",
                   expanded && "text-zinc-400"
                 )}
               >
@@ -284,16 +266,8 @@ export function MediaPreview({
             )}
           </div>
           {info && (
-            <Badge
-              variant={
-                playbackMode === "transcode"
-                  ? "info"
-                  : playbackMode === "remux"
-                    ? "success"
-                    : "secondary"
-              }
-            >
-              {modeLabel}
+            <Badge variant={willTranscode ? "info" : "secondary"}>
+              {willTranscode ? "AAC Transcode" : "Direct Stream"}
             </Badge>
           )}
         </CardHeader>
