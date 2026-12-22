@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Download,
   Library,
@@ -161,7 +161,25 @@ function parseHashRoute(): ParsedRoute {
 export function App() {
   const [dark, setDark] = useState<boolean>(getInitialDark);
   const [route, setRoute] = useState<ParsedRoute>(parseHashRoute);
+  const [visited, setVisited] = useState({
+    library: route.view === "library",
+    live: route.view === "live",
+    search: route.view === "search",
+    downloads: route.view === "downloads",
+  });
+  const [lastLibraryTarget, setLastLibraryTarget] =
+    useState<LibraryRouteTarget | null>(route.libraryTarget);
+  const [lastLibraryHash, setLastLibraryHash] = useState<string>(
+    route.view === "library" && window.location.hash
+      ? window.location.hash
+      : "#/library"
+  );
   const [theaterMode, setTheaterMode] = useState(false);
+  const [libraryRefreshKey, setLibraryRefreshKey] = useState(0);
+  const notifyLibraryChanged = useCallback(
+    () => setLibraryRefreshKey((k) => k + 1),
+    []
+  );
   const [clearingCache, setClearingCache] = useState(false);
   const [cacheNotice, setCacheNotice] = useState<string | null>(null);
   const [appVersion, setAppVersion] = useState<string | null>(null);
@@ -216,6 +234,22 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const view = route.view;
+    if (
+      view === "library" ||
+      view === "live" ||
+      view === "search" ||
+      view === "downloads"
+    ) {
+      setVisited((prev) => (prev[view] ? prev : { ...prev, [view]: true }));
+    }
+    if (view === "library") {
+      setLastLibraryTarget(route.libraryTarget);
+      setLastLibraryHash(window.location.hash || "#/library");
+    }
+  }, [route]);
+
+  useEffect(() => {
     if (!theaterMode) return;
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") setTheaterMode(false);
@@ -225,6 +259,10 @@ export function App() {
   }, [theaterMode]);
 
   function navigate(next: ActiveView) {
+    if (next === "library" && route.view !== "library" && lastLibraryHash) {
+      window.location.hash = lastLibraryHash;
+      return;
+    }
     window.location.hash = `#/${next}`;
   }
 
@@ -339,7 +377,7 @@ export function App() {
             : "mx-auto max-w-5xl px-3 py-4 md:px-4 md:py-6"
         }
       >
-        {route.view === "preview" && (route.previewPath || route.previewToken) ? (
+        {route.view === "preview" && (route.previewPath || route.previewToken) && (
           <MediaPreview
             relPath={route.previewPath}
             streamToken={route.previewToken}
@@ -349,24 +387,49 @@ export function App() {
             theaterMode={theaterMode}
             onToggleTheater={() => setTheaterMode((t) => !t)}
           />
-        ) : route.view === "search" ? (
-          <SearchBrowser onOpenItem={openLibraryItem} />
-        ) : route.view === "library" ? (
-          <LibraryBrowser
-            selected={route.libraryTarget}
-            onSelect={openLibraryItem}
-            onClearSelected={() => navigate("library")}
-          />
-        ) : route.view === "live" ? (
-          <LiveBrowser
-            activeChannelId={route.liveChannelId}
-            onSelectChannel={openLiveChannel}
-            onClearChannel={() => navigate("live")}
-            theaterMode={theaterMode}
-            onToggleTheater={() => setTheaterMode((t) => !t)}
-          />
-        ) : (
-          <DownloadManager />
+        )}
+        {visited.search && (
+          <div className={route.view === "search" ? undefined : "hidden"}>
+            <SearchBrowser
+              onOpenItem={openLibraryItem}
+              onLibraryChanged={notifyLibraryChanged}
+            />
+          </div>
+        )}
+        {visited.library && (
+          <div className={route.view === "library" ? undefined : "hidden"}>
+            <LibraryBrowser
+              selected={
+                route.view === "library"
+                  ? route.libraryTarget
+                  : lastLibraryTarget
+              }
+              refreshKey={libraryRefreshKey}
+              onSelect={openLibraryItem}
+              onClearSelected={() => {
+                setLastLibraryHash("#/library");
+                window.location.hash = "#/library";
+              }}
+            />
+          </div>
+        )}
+        {visited.live && (
+          <div className={route.view === "live" ? undefined : "hidden"}>
+            <LiveBrowser
+              activeChannelId={
+                route.view === "live" ? route.liveChannelId : null
+              }
+              onSelectChannel={openLiveChannel}
+              onClearChannel={() => navigate("live")}
+              theaterMode={theaterMode}
+              onToggleTheater={() => setTheaterMode((t) => !t)}
+            />
+          </div>
+        )}
+        {visited.downloads && (
+          <div className={route.view === "downloads" ? undefined : "hidden"}>
+            <DownloadManager onLibraryChanged={notifyLibraryChanged} />
+          </div>
         )}
       </main>
     </div>

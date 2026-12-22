@@ -106,10 +106,12 @@ export interface LibraryRouteTarget {
 
 export function LibraryBrowser({
   selected,
+  refreshKey = 0,
   onSelect,
   onClearSelected,
 }: {
   selected: LibraryRouteTarget | null;
+  refreshKey?: number;
   onSelect: (target: LibraryRouteTarget) => void;
   onClearSelected: () => void;
 }) {
@@ -425,6 +427,34 @@ export function LibraryBrowser({
       cancelled = true;
     };
   }, [selected, searchMode, typeFilter, query]);
+
+  // Silent background refresh when other tabs mutate library items or files.
+  useEffect(() => {
+    if (refreshKey <= 0 || searchMode !== "titles") return;
+    let cancelled = false;
+
+    const params = new URLSearchParams();
+    params.set("in_library", "true");
+    params.set("type", typeFilter);
+    params.set("limit", "200");
+    if (query) params.set("q", query);
+
+    fetch(`/api/search?${params.toString()}`)
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as SearchResponse;
+      })
+      .then((payload) => {
+        if (!cancelled && payload) setLibData(payload);
+      })
+      .catch(() => {
+        // Ignore transient background refresh errors
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshKey, searchMode, typeFilter, query]);
 
   // Fetch episode search across library
   useEffect(() => {

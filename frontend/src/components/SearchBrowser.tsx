@@ -78,8 +78,10 @@ import type { LibraryRouteTarget } from "@/components/LibraryBrowser";
 
 export function SearchBrowser({
   onOpenItem,
+  onLibraryChanged,
 }: {
   onOpenItem?: (target: LibraryRouteTarget) => void;
+  onLibraryChanged?: () => void;
 } = {}) {
   const [mediaType, setMediaType] = useState<MediaTypeFilter>("all");
   const [inLibrary, setInLibrary] = useState(false);
@@ -130,6 +132,7 @@ export function SearchBrowser({
             }
           : prev
       );
+      onLibraryChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

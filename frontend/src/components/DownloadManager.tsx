@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BookmarkPlus,
   Download,
@@ -62,7 +62,11 @@ function badgeVariantFor(
   }
 }
 
-export function DownloadManager() {
+export function DownloadManager({
+  onLibraryChanged,
+}: {
+  onLibraryChanged?: () => void;
+} = {}) {
   const { data, status: connStatus } =
     useEventStream<DownloadsEventPayload>("downloads");
   const [activeTab, setActiveTab] = useState<FilterTab>("all");
@@ -72,6 +76,24 @@ export function DownloadManager() {
   const [actionError, setActionError] = useState<string | null>(null);
 
   const jobs = data?.downloads ?? [];
+  const prevStatusesRef = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    const prev = prevStatusesRef.current;
+    let newlyCompleted = false;
+    const next = new Map<string, string>();
+    for (const job of jobs) {
+      next.set(job.token, job.status);
+      const oldStatus = prev.get(job.token);
+      if (oldStatus && oldStatus !== "completed" && job.status === "completed") {
+        newlyCompleted = true;
+      }
+    }
+    prevStatusesRef.current = next;
+    if (newlyCompleted) {
+      onLibraryChanged?.();
+    }
+  }, [jobs, onLibraryChanged]);
 
   const stats = useMemo(() => {
     let active = 0;
@@ -132,6 +154,8 @@ export function DownloadManager() {
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         setActionError(err.error || `Action failed (HTTP ${res.status})`);
+      } else if (action === "delete") {
+        onLibraryChanged?.();
       }
     } catch (e) {
       setActionError(e instanceof Error ? e.message : String(e));
@@ -200,6 +224,8 @@ export function DownloadManager() {
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         setActionError(err.error || `Failed to bookmark (HTTP ${res.status})`);
+      } else {
+        onLibraryChanged?.();
       }
     } catch (e) {
       setActionError(e instanceof Error ? e.message : String(e));
