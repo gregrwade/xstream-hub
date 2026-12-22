@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import html
 import json
 import logging
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -26,6 +28,17 @@ def _extract_tvmaze_rating(obj: dict[str, Any]) -> str | None:
         if avg is not None:
             return str(avg)
     return None
+
+
+def _strip_html(text: str | None) -> str | None:
+    if not text:
+        return None
+    cleaned = re.sub(r"<\s*br\s*/?\s*>", " ", text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"</\s*p\s*>\s*<\s*p[^>]*>", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<[^>]+>", "", cleaned)
+    cleaned = html.unescape(cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or None
 
 
 def _parse_tvmaze_episodes(data: dict[str, Any]) -> list[Episode]:
@@ -52,7 +65,7 @@ def _parse_tvmaze_episodes(data: dict[str, Any]) -> list[Episode]:
                 season_num=int(season),
                 title=str(ep.get("name") or f"Episode {number}"),
                 duration=f"{runtime}m" if runtime else None,
-                plot=ep.get("summary"),
+                plot=_strip_html(ep.get("summary")),
                 rating=_extract_tvmaze_rating(ep),
             )
         )
@@ -78,7 +91,7 @@ def _episodes_from_guide(entry: dict[str, Any]) -> list[Episode]:
                 season_num=int(s_num),
                 title=str(ep.get("title") or f"Episode {e_num}"),
                 duration=ep.get("duration"),
-                plot=ep.get("plot"),
+                plot=_strip_html(ep.get("plot")),
                 rating=str(ep["rating"]) if ep.get("rating") is not None else None,
             )
         )

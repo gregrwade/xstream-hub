@@ -25,7 +25,7 @@ import type {
   ShowDetailsResponse,
   ShowEpisodesResponse,
 } from "@/lib/types";
-import { coverProxyUrl } from "@/lib/utils";
+import { coverProxyUrl, stripHtml } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -825,7 +825,7 @@ export function LibraryBrowser({
 
                       {item.plot && (
                         <p className="hidden text-sm leading-relaxed text-muted-foreground md:block">
-                          {item.plot}
+                          {stripHtml(item.plot)}
                         </p>
                       )}
 
@@ -860,7 +860,7 @@ export function LibraryBrowser({
 
                   {item.plot && (
                     <p className="text-sm leading-relaxed text-muted-foreground md:hidden">
-                      {item.plot}
+                      {stripHtml(item.plot)}
                     </p>
                   )}
 
@@ -1147,7 +1147,7 @@ export function LibraryBrowser({
                           {ep.plot && (
                             <CardContent className="pt-0 pb-4">
                               <p className="text-xs text-muted-foreground">
-                                {ep.plot}
+                                {stripHtml(ep.plot)}
                               </p>
                             </CardContent>
                           )}
@@ -1516,7 +1516,7 @@ export function LibraryBrowser({
                     {hit.plot && (
                       <CardContent className="pt-0 pb-4">
                         <p className="line-clamp-2 text-xs text-muted-foreground">
-                          {hit.plot}
+                          {stripHtml(hit.plot)}
                         </p>
                       </CardContent>
                     )}
@@ -1618,7 +1618,7 @@ export function LibraryBrowser({
                     {item.plot && (
                       <CardContent className="pb-3">
                         <p className="line-clamp-2 text-xs text-muted-foreground">
-                          {item.plot}
+                          {stripHtml(item.plot)}
                         </p>
                       </CardContent>
                     )}

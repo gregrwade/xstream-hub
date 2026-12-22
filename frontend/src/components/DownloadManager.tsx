@@ -67,6 +67,7 @@ export function DownloadManager() {
   const [activeTab, setActiveTab] = useState<FilterTab>("all");
   const [query, setQuery] = useState("");
   const [busyToken, setBusyToken] = useState<string | null>(null);
+  const [bulkBusy, setBulkBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const jobs = data?.downloads ?? [];
@@ -127,6 +128,54 @@ export function DownloadManager() {
       setActionError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusyToken(null);
+    }
+  }
+
+  async function dismissAllCompleted() {
+    const completed = jobs.filter((j) => j.status === "completed");
+    if (!completed.length) return;
+    setActionError(null);
+    setBulkBusy("dismiss");
+    try {
+      for (const job of completed) {
+        const res = await fetch(
+          `/api/v1/downloads/${encodeURIComponent(job.token)}/dismiss`,
+          { method: "POST" }
+        );
+        if (!res.ok) {
+          const err = (await res.json().catch(() => ({}))) as { error?: string };
+          setActionError(err.error || `Dismiss failed (HTTP ${res.status})`);
+          break;
+        }
+      }
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBulkBusy(null);
+    }
+  }
+
+  async function cancelInactiveQueued() {
+    const queued = jobs.filter((j) => j.status === "queued");
+    if (!queued.length) return;
+    setActionError(null);
+    setBulkBusy("cancel");
+    try {
+      for (const job of queued) {
+        const res = await fetch(
+          `/api/v1/downloads/${encodeURIComponent(job.token)}/cancel`,
+          { method: "POST" }
+        );
+        if (!res.ok) {
+          const err = (await res.json().catch(() => ({}))) as { error?: string };
+          setActionError(err.error || `Cancel failed (HTTP ${res.status})`);
+          break;
+        }
+      }
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBulkBusy(null);
     }
   }
 
@@ -221,15 +270,51 @@ export function DownloadManager() {
           </TabsList>
         </Tabs>
 
-        <div className="relative w-full sm:w-64">
-          <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
-          <Input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter filename or token..."
-            className="pl-8"
-          />
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          {(stats.completed > 0 || stats.queued > 0) && (
+            <div className="flex items-center gap-1.5">
+              {stats.queued > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-xs"
+                  disabled={bulkBusy !== null}
+                  onClick={cancelInactiveQueued}
+                  title="Cancel all queued downloads that have not started yet"
+                >
+                  <XCircle className="size-3.5" />
+                  {bulkBusy === "cancel"
+                    ? "Cancelling..."
+                    : `Cancel Inactive (${stats.queued})`}
+                </Button>
+              )}
+              {stats.completed > 0 && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-8 text-xs"
+                  disabled={bulkBusy !== null}
+                  onClick={dismissAllCompleted}
+                  title="Hide all completed downloads (keeps files on disk)"
+                >
+                  {bulkBusy === "dismiss"
+                    ? "Dismissing..."
+                    : `Dismiss All (${stats.completed})`}
+                </Button>
+              )}
+            </div>
+          )}
+
+          <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-initial">
+            <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
+            <Input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter filename or token..."
+              className="pl-8"
+            />
+          </div>
         </div>
       </div>
 
@@ -251,7 +336,7 @@ export function DownloadManager() {
               <Download className="mx-auto mb-2 size-8 text-muted-foreground/50" />
               <p className="text-sm font-medium">No matching downloads</p>
               <p className="mt-1 text-xs text-muted-foreground">
-                Start a download from the Legacy UI or change your filter.
+                Start a download from Library or Search, or change your filter.
               </p>
             </CardContent>
           </Card>
@@ -306,16 +391,17 @@ export function DownloadManager() {
                   </div>
                 </CardContent>
 
-                <CardFooter className="flex-wrap">
+                <CardFooter className="flex-nowrap gap-1.5 md:flex-wrap md:gap-2">
                   {(job.status === "queued" ||
                     job.status === "downloading") && (
                     <Button
                       size="sm"
                       variant="destructive"
+                      className="h-7 px-2 text-xs md:h-8 md:px-3 md:text-sm"
                       disabled={isBusy}
                       onClick={() => runAction(job, "cancel")}
                     >
-                      <XCircle />
+                      <XCircle className="size-3.5 md:size-4" />
                       Cancel
                     </Button>
                   )}
@@ -323,22 +409,34 @@ export function DownloadManager() {
                   {job.status === "completed" && (
                     <>
                       {job.rel_path && (
-                        <Button asChild size="sm" variant="default">
+                        <Button
+                          asChild
+                          size="sm"
+                          variant="default"
+                          className="h-7 gap-1 px-2 text-xs md:h-8 md:gap-1.5 md:px-3 md:text-sm"
+                        >
                           <a
                             href={`#/preview?path=${encodeURIComponent(job.rel_path)}&next=${encodeURIComponent("#/downloads")}`}
                           >
-                            <Play />
+                            <Play className="size-3.5 md:size-4" />
                             Watch
                           </a>
                         </Button>
                       )}
                       {job.in_library && job.show_slug ? (
-                        <Button asChild size="sm" variant="outline">
+                        <Button
+                          asChild
+                          size="sm"
+                          variant="outline"
+                          className="h-7 gap-1 px-2 text-xs md:h-8 md:gap-1.5 md:px-3 md:text-sm"
+                        >
                           <a
                             href={`#/library/series/${encodeURIComponent(job.show_slug)}`}
                           >
-                            <Library />
-                            In Library
+                            <Library className="size-3.5 md:size-4" />
+                            <span>
+                              <span className="hidden md:inline">In </span>Library
+                            </span>
                           </a>
                         </Button>
                       ) : (
@@ -346,17 +444,21 @@ export function DownloadManager() {
                           <Button
                             size="sm"
                             variant="outline"
+                            className="h-7 gap-1 px-2 text-xs md:h-8 md:gap-1.5 md:px-3 md:text-sm"
                             disabled={isBusy}
                             onClick={() => addCompletedToLibrary(job)}
                           >
-                            <BookmarkPlus />
-                            Add to Library
+                            <BookmarkPlus className="size-3.5 md:size-4" />
+                            <span>
+                              Add<span className="hidden md:inline"> to Library</span>
+                            </span>
                           </Button>
                         )
                       )}
                       <Button
                         size="sm"
                         variant="secondary"
+                        className="h-7 px-2 text-xs md:h-8 md:px-3 md:text-sm"
                         disabled={isBusy}
                         onClick={() => runAction(job, "dismiss")}
                       >
@@ -368,10 +470,13 @@ export function DownloadManager() {
                           <Button
                             size="sm"
                             variant="destructive"
+                            className="h-7 gap-1 px-2 text-xs md:h-8 md:gap-1.5 md:px-3 md:text-sm"
                             disabled={isBusy}
                           >
-                            <Trash2 />
-                            Delete File
+                            <Trash2 className="size-3.5 md:size-4" />
+                            <span>
+                              Delete<span className="hidden md:inline"> File</span>
+                            </span>
                           </Button>
                         </AlertDialogTrigger>
                         <AlertDialogContent>
@@ -402,19 +507,21 @@ export function DownloadManager() {
                     <>
                       <Button
                         size="sm"
+                        className="h-7 gap-1 px-2 text-xs md:h-8 md:gap-1.5 md:px-3 md:text-sm"
                         disabled={isBusy}
                         onClick={() => runAction(job, "resume")}
                       >
-                        <RotateCcw />
+                        <RotateCcw className="size-3.5 md:size-4" />
                         Resume
                       </Button>
                       <Button
                         size="sm"
                         variant="destructive"
+                        className="h-7 gap-1 px-2 text-xs md:h-8 md:gap-1.5 md:px-3 md:text-sm"
                         disabled={isBusy}
                         onClick={() => runAction(job, "delete")}
                       >
-                        <Trash2 />
+                        <Trash2 className="size-3.5 md:size-4" />
                         Delete
                       </Button>
                     </>

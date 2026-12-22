@@ -19,7 +19,7 @@ import type {
   SearchItem,
   SearchResponse,
 } from "@/lib/types";
-import { coverProxyUrl } from "@/lib/utils";
+import { coverProxyUrl, stripHtml } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -615,7 +615,7 @@ export function SearchBrowser({
                     <CardContent className="space-y-2 pb-3">
                       {item.plot && (
                         <p className="line-clamp-3 text-xs text-muted-foreground">
-                          {item.plot}
+                          {stripHtml(item.plot)}
                         </p>
                       )}
                       {item.genre && (
