@@ -26,8 +26,7 @@ RUN pip install --no-cache-dir '.[web]'
 
 RUN mkdir -p /data /downloads
 
-ARG APP_VERSION=dev
-ENV XSTREAM_VERSION=${APP_VERSION}
+COPY VERSION /app/VERSION
 
 VOLUME ["/data", "/downloads"]
 EXPOSE 5000

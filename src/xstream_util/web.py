@@ -90,9 +90,6 @@ _BASE_TEMPLATE = """<!doctype html>
 
 
 def _get_app_version() -> str:
-    env_ver = os.environ.get("XSTREAM_VERSION", "").strip()
-    if env_ver:
-        return env_ver
     for candidate in (
         Path(__file__).resolve().parents[2] / "VERSION",
         Path("/app/VERSION"),

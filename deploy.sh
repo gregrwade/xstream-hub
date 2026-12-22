@@ -21,9 +21,17 @@ fi
 
 NEXT_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
 
+cleanup() {
+  if [[ "${DEPLOYED:-0}" != "1" ]]; then
+    printf '%s\n' "$CURRENT_VERSION" > "$VERSION_FILE"
+  fi
+}
+trap cleanup EXIT
+
+printf '%s\n' "$NEXT_VERSION" > "$VERSION_FILE"
+
 echo "Building ${IMAGE}:${NEXT_VERSION} and ${IMAGE}:latest ..."
 docker build \
-  --build-arg "APP_VERSION=${NEXT_VERSION}" \
   -t "${IMAGE}:${NEXT_VERSION}" \
   -t "${IMAGE}:latest" \
   .
@@ -34,5 +42,5 @@ docker push "${IMAGE}:${NEXT_VERSION}"
 echo "Pushing ${IMAGE}:latest ..."
 docker push "${IMAGE}:latest"
 
-printf '%s\n' "$NEXT_VERSION" > "$VERSION_FILE"
+DEPLOYED=1
 echo "Deployed ${IMAGE}:${NEXT_VERSION} and ${IMAGE}:latest (VERSION updated to ${NEXT_VERSION})."
