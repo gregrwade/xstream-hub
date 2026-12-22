@@ -26,6 +26,9 @@ interface MediaInfoResponse {
   ext: string;
   has_ffmpeg: boolean;
   will_transcode: boolean;
+  mode?: "direct" | "remux" | "transcode";
+  audio_codec?: string | null;
+  audio_channels?: number | null;
   duration_sec: number | null;
 }
 
@@ -69,6 +72,8 @@ export function MediaPreview({
   const [draggingValue, setDraggingValue] = useState<number | null>(null);
   const [localExpanded, setLocalExpanded] = useState(false);
   const [streamKey, setStreamKey] = useState(0);
+  const [autoRetried, setAutoRetried] = useState(false);
+  const [autoRetryNote, setAutoRetryNote] = useState<string | null>(null);
 
   const expanded = theaterMode ?? localExpanded;
   const toggleExpanded =
@@ -134,8 +139,30 @@ export function MediaPreview({
     };
   }, [relPath, streamToken, isRemote, transcodeOverride]);
 
+  useEffect(() => {
+    setAutoRetried(false);
+    setAutoRetryNote(null);
+    setTranscodeOverride("auto");
+  }, [relPath, streamToken]);
+
   const willTranscode = Boolean(info?.will_transcode);
+  const playbackMode =
+    info?.mode ?? (willTranscode ? "transcode" : "direct");
+  const modeLabel =
+    playbackMode === "remux"
+      ? "Remux (Copy Audio)"
+      : playbackMode === "transcode"
+        ? "AAC Transcode"
+        : "Direct Stream";
   const duration = info?.duration_sec ?? null;
+
+  function triggerAudioFallback(reason: string) {
+    if (isRemote || autoRetried || !info?.has_ffmpeg) return;
+    if (playbackMode === "transcode") return;
+    setAutoRetried(true);
+    setAutoRetryNote(reason);
+    setTranscodeOverride("1");
+  }
   const displayPos =
     draggingValue !== null ? draggingValue : baseOffset + currentTime;
 
@@ -254,7 +281,11 @@ export function MediaPreview({
               <Play className="size-4 text-muted-foreground" />
               <span className="truncate">{displayTitle}</span>
             </CardTitle>
-            {displaySub && (
+            {autoRetryNote ? (
+              <CardDescription className={cn("truncate text-xs", expanded && "text-amber-300")}>
+                {autoRetryNote}
+              </CardDescription>
+            ) : displaySub ? (
               <CardDescription
                 className={cn(
                   "truncate font-mono text-xs",
@@ -263,11 +294,19 @@ export function MediaPreview({
               >
                 {displaySub}
               </CardDescription>
-            )}
+            ) : null}
           </div>
           {info && (
-            <Badge variant={willTranscode ? "info" : "secondary"}>
-              {willTranscode ? "AAC Transcode" : "Direct Stream"}
+            <Badge
+              variant={
+                playbackMode === "transcode"
+                  ? "info"
+                  : playbackMode === "remux"
+                    ? "success"
+                    : "secondary"
+              }
+            >
+              {modeLabel}
             </Badge>
           )}
         </CardHeader>
@@ -284,9 +323,30 @@ export function MediaPreview({
                 autoPlay
                 playsInline
                 preload="metadata"
-                onTimeUpdate={(e) =>
-                  setCurrentTime((e.currentTarget as HTMLVideoElement).currentTime || 0)
+                onError={() =>
+                  triggerAudioFallback(
+                    "Auto-switched to AAC transcode (playback error)"
+                  )
                 }
+                onTimeUpdate={(e) => {
+                  const vid = e.currentTarget as HTMLVideoElement & {
+                    webkitAudioDecodedByteCount?: number;
+                    mozHasAudio?: boolean;
+                  };
+                  const t = vid.currentTime || 0;
+                  setCurrentTime(t);
+                  if (t >= 2 && playbackMode !== "transcode") {
+                    const silentChrome =
+                      typeof vid.webkitAudioDecodedByteCount === "number" &&
+                      vid.webkitAudioDecodedByteCount === 0;
+                    const silentFirefox = vid.mozHasAudio === false;
+                    if (silentChrome || silentFirefox) {
+                      triggerAudioFallback(
+                        "Auto-switched to AAC transcode (no decoded audio)"
+                      );
+                    }
+                  }
+                }}
                 className={cn(
                   "w-full bg-black",
                   expanded

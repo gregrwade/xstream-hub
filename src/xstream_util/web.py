@@ -366,6 +366,102 @@ def create_app(service: XstreamService | None = None) -> Any:
             start_sec=start_sec,
         )
 
+    _BROWSER_SAFE_AUDIO_CODECS = frozenset({"aac", "mp3", "opus", "vorbis", "flac"})
+
+    def _load_cached_media_codecs(target: Path) -> dict[str, Any]:
+        meta_file = svc.media_dir / f"{target.stem}.json"
+        if not meta_file.is_file():
+            return {}
+        try:
+            data = json.loads(meta_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+        return {}
+
+    def _local_playback_plan(
+        target: Path,
+        *,
+        transcode_param: str | None,
+        has_ffmpeg: bool,
+    ) -> dict[str, Any]:
+        ext = target.suffix.lower()
+        cached = _load_cached_media_codecs(target)
+        audio_codec = cached.get("audio_codec")
+        audio_channels = cached.get("audio_channels")
+        duration_sec = cached.get("duration_sec")
+
+        if not has_ffmpeg or transcode_param == "0":
+            return {
+                "will_transcode": False,
+                "copy_audio": False,
+                "mode": "direct",
+                "audio_codec": audio_codec,
+                "audio_channels": audio_channels,
+                "duration_sec": duration_sec,
+            }
+        if transcode_param == "1":
+            return {
+                "will_transcode": True,
+                "copy_audio": False,
+                "mode": "transcode",
+                "audio_codec": audio_codec,
+                "audio_channels": audio_channels,
+                "duration_sec": duration_sec,
+            }
+
+        remux_ext = ext in (".mkv", ".avi", ".mov", ".ts")
+        if audio_codec:
+            audio_ok = str(audio_codec).lower() in _BROWSER_SAFE_AUDIO_CODECS and (
+                audio_channels is None or int(audio_channels) <= 2
+            )
+            if not audio_ok:
+                return {
+                    "will_transcode": True,
+                    "copy_audio": False,
+                    "mode": "transcode",
+                    "audio_codec": audio_codec,
+                    "audio_channels": audio_channels,
+                    "duration_sec": duration_sec,
+                }
+            if remux_ext:
+                return {
+                    "will_transcode": True,
+                    "copy_audio": True,
+                    "mode": "remux",
+                    "audio_codec": audio_codec,
+                    "audio_channels": audio_channels,
+                    "duration_sec": duration_sec,
+                }
+            return {
+                "will_transcode": False,
+                "copy_audio": False,
+                "mode": "direct",
+                "audio_codec": audio_codec,
+                "audio_channels": audio_channels,
+                "duration_sec": duration_sec,
+            }
+
+        # No cached codec info yet: fall back instantly to extension rule.
+        if remux_ext:
+            return {
+                "will_transcode": True,
+                "copy_audio": False,
+                "mode": "transcode",
+                "audio_codec": None,
+                "audio_channels": None,
+                "duration_sec": duration_sec,
+            }
+        return {
+            "will_transcode": False,
+            "copy_audio": False,
+            "mode": "direct",
+            "audio_codec": None,
+            "audio_channels": None,
+            "duration_sec": duration_sec,
+        }
+
     @app.get("/media/stream")
     def stream_media_file() -> Any:
         rel_path = (request.args.get("path") or "").strip()
@@ -374,31 +470,22 @@ def create_app(service: XstreamService | None = None) -> Any:
         transcode_param = request.args.get("transcode")
         start_sec = _parse_start_seconds(request.args.get("start"))
         ffmpeg_bin = shutil.which("ffmpeg")
-        should_transcode = bool(
-            ffmpeg_bin
-            and transcode_param != "0"
-            and (transcode_param == "1" or ext in (".mkv", ".avi", ".mov", ".ts"))
+        plan = _local_playback_plan(
+            target,
+            transcode_param=transcode_param,
+            has_ffmpeg=bool(ffmpeg_bin),
         )
-        if should_transcode and ffmpeg_bin:
+        if plan["will_transcode"] and ffmpeg_bin:
             cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "error"]
             if start_sec > 0:
                 cmd.extend(["-noaccurate_seek", "-ss", f"{start_sec:.3f}"])
+            cmd.extend(["-i", str(target), "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy"])
+            if plan["copy_audio"]:
+                cmd.extend(["-c:a", "copy"])
+            else:
+                cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ac", "2"])
             cmd.extend(
                 [
-                    "-i",
-                    str(target),
-                    "-map",
-                    "0:v:0",
-                    "-map",
-                    "0:a:0?",
-                    "-c:v",
-                    "copy",
-                    "-c:a",
-                    "aac",
-                    "-b:a",
-                    "192k",
-                    "-ac",
-                    "2",
                     "-avoid_negative_ts",
                     "make_zero",
                     "-f",
@@ -827,19 +914,24 @@ def create_app(service: XstreamService | None = None) -> Any:
         ext = target.suffix.lower()
         transcode_param = request.args.get("transcode")
         has_ffmpeg = bool(shutil.which("ffmpeg"))
-        will_transcode = bool(
-            has_ffmpeg
-            and transcode_param != "0"
-            and (transcode_param == "1" or ext in (".mkv", ".avi", ".mov", ".ts"))
+        plan = _local_playback_plan(
+            target,
+            transcode_param=transcode_param,
+            has_ffmpeg=has_ffmpeg,
         )
-        duration_sec = _probe_media_duration(target) if will_transcode else None
+        duration_sec = plan["duration_sec"]
+        if duration_sec is None and plan["will_transcode"]:
+            duration_sec = _probe_media_duration(target)
         return jsonify(
             {
                 "rel_path": rel_path,
                 "filename": target.name,
                 "ext": ext,
                 "has_ffmpeg": has_ffmpeg,
-                "will_transcode": will_transcode,
+                "will_transcode": plan["will_transcode"],
+                "mode": plan["mode"],
+                "audio_codec": plan["audio_codec"],
+                "audio_channels": plan["audio_channels"],
                 "duration_sec": duration_sec,
             }
         )

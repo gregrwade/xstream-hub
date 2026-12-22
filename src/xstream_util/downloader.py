@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -200,6 +201,61 @@ def download_file(
         raise ProviderError(f"Download failed (HTTP {exc.code}): {exc.reason}") from exc
     except urllib.error.URLError as exc:
         raise ProviderError(f"Download connection error: {exc.reason}") from exc
+
+
+def probe_media_codecs(target: Path) -> dict[str, Any]:
+    """Probe duration, video/audio codec, and audio channels once after download completes."""
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin or not target.is_file():
+        return {}
+    try:
+        res = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration:stream=codec_type,codec_name,channels",
+                "-of",
+                "json",
+                str(target),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return {}
+        data = json.loads(res.stdout)
+        if not isinstance(data, dict):
+            return {}
+    except (OSError, TypeError, ValueError, json.JSONDecodeError, subprocess.TimeoutExpired):
+        return {}
+
+    out: dict[str, Any] = {}
+    fmt_dur = (data.get("format") or {}).get("duration")
+    if fmt_dur is not None:
+        try:
+            val = float(fmt_dur)
+            if val > 0.0:
+                out["duration_sec"] = val
+        except (TypeError, ValueError):
+            pass
+    for st in data.get("streams") or []:
+        st_type = str(st.get("codec_type") or "").lower()
+        cname = str(st.get("codec_name") or "").lower() or None
+        if st_type == "video" and "video_codec" not in out and cname:
+            out["video_codec"] = cname
+        elif st_type == "audio" and "audio_codec" not in out and cname:
+            out["audio_codec"] = cname
+            ch = st.get("channels")
+            if ch is not None:
+                try:
+                    out["audio_channels"] = int(ch)
+                except (TypeError, ValueError):
+                    pass
+    return out
 
 
 def _write_job(job_file: Path, data: dict[str, Any]) -> None:
@@ -560,6 +616,10 @@ def _run_worker(job_file: Path) -> int:
             media_stem = Path(str(job.get("slug_filename") or job["token"])).stem
             media_file = media_dir / f"{media_stem}.json"
             job["media_cache_path"] = str(media_file)
+            # Probe codecs once at download completion (never blocks playback).
+            codec_info = probe_media_codecs(Path(job["path"]))
+            if codec_info:
+                job.update(codec_info)
             _write_job(media_file, job)
             try:
                 job_file.unlink(missing_ok=True)
