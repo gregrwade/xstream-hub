@@ -1,10 +1,4 @@
 VERSION 1.0 (initial release)
-- add ability to exclude certain categories (intended to hide adult content)
-  - add shows falling under that category must be exluded
-  - add a magic way to unlock the functionality for now
-  - is there an adult content flag already present in media?
-  - a config value configurations this exclusion or not
-
 - add intelligence to stop multiple shows showing up in media library
   - only begin this task after generating a plan and having it approved!
   - e.g. expanse and expanse 4k, and any number of other filename additions
@@ -45,6 +39,12 @@ IDEAS
   - add a page showing the visual representation of disk usage and what can be deleted.
 
 DONE
+- add ability to exclude certain categories and `is_adult=1` items at query time
+  - configurable via `config.toml` / `XTREAM_*` env vars (`enable_category_exclusion`, `exclude_categories`, `exclude_adult_flag`, `unlock_pin`, `unlock_ttl_seconds`)
+  - PIN unlock/lock dialog by tapping the active `Live` or `Search` tab (amber dot indicator while unlocked; `Library` unaffected)
+- show seek bar on streamed VOD/series using cached duration (with one-shot VOD duration backfill)
+- cache stream link resolution from `catalog.db` and tune `ffmpeg` startup probing flags
+- return to Search/Library origin and restore scroll position from item details
 - add auto pause of downloads when playing back a stream
 - keep SPA tab state across navigation with silent library auto-refresh
 - give the project a better name
