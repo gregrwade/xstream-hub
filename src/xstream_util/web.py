@@ -1060,6 +1060,7 @@ def create_app(service: XstreamService | None = None) -> Any:
         filename = str(target.get("slug_filename") or token)
         ext = Path(filename).suffix.lower()
         will_transcode = bool(has_ffmpeg and transcode_param != "0")
+        duration_sec = svc.resolve_stream_duration_sec(target)
         return jsonify(
             {
                 "token": token,
@@ -1067,7 +1068,7 @@ def create_app(service: XstreamService | None = None) -> Any:
                 "ext": ext,
                 "has_ffmpeg": has_ffmpeg,
                 "will_transcode": will_transcode,
-                "duration_sec": None,
+                "duration_sec": duration_sec,
             }
         )
 

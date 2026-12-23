@@ -42,6 +42,7 @@ from .downloader import (
     start_async_download,
 )
 from .library import (
+    _parent_show_slug,
     bookmark_from_orphan,
     bookmark_show,
     clean_display_title,
@@ -559,9 +560,57 @@ class XstreamService:
             "url": str(entry["url"]),
             "content_type": entry.get("content_type"),
             "item_id": entry.get("item_id"),
+            "season_num": entry.get("season_num"),
+            "episode_num": entry.get("episode_num"),
             "slug_filename": entry.get("slug_filename"),
             "user_agent": self.config.user_agent,
         }
+
+    def resolve_stream_duration_sec(self, target: dict[str, Any]) -> float | None:
+        """Return cached duration in seconds for a remote VOD/series stream target (no network I/O)."""
+        raw_type = str(target.get("content_type") or "").strip().lower()
+        item_id = target.get("item_id")
+        if raw_type == ContentType.LIVE.value or not item_id:
+            return None
+
+        if raw_type == ContentType.VOD.value:
+            meta = self.catalog_db.get_cached_metadata(
+                self.provider_name, ContentType.VOD, str(item_id), max_age=None
+            )
+            if meta and meta.duration:
+                return _parse_duration_seconds(meta.duration)
+            return None
+
+        if raw_type == ContentType.SERIES.value:
+            season_num = target.get("season_num")
+            episode_num = target.get("episode_num")
+            if season_num is None or episode_num is None:
+                return None
+            try:
+                s_num = int(season_num)
+                e_num = int(episode_num)
+            except (TypeError, ValueError):
+                return None
+
+            for ep in self.catalog_db.get_provider_episodes(self.provider_name, str(item_id)):
+                if ep.season_num == s_num and ep.episode_num == e_num and ep.duration:
+                    parsed = _parse_duration_seconds(ep.duration)
+                    if parsed is not None:
+                        return parsed
+
+            slug_filename = str(target.get("slug_filename") or "")
+            if slug_filename:
+                show_slug, _ = _parent_show_slug(Path(slug_filename).stem)
+                if show_slug:
+                    for ep_row in self.catalog_db.list_library_episodes(show_slug, season_num=s_num):
+                        if ep_row.get("episode_num") == e_num and ep_row.get("runtime"):
+                            try:
+                                runtime_min = float(ep_row["runtime"])
+                                if runtime_min > 0:
+                                    return runtime_min * 60.0
+                            except (TypeError, ValueError):
+                                pass
+        return None
 
     def get_live_stream_details(self, item_id: str) -> dict[str, Any]:
         """Return live channel metadata and token-authorized stream/preview URLs."""
@@ -1871,6 +1920,40 @@ class XstreamService:
         base["local_count"] = 1 if local_info is not None else 0
         base["rel_path"] = local_info.get("rel_path") if local_info else None
         return base
+
+
+def _parse_duration_seconds(raw: Any) -> float | None:
+    """Parse durations like '00:45:12', '45:30', '45 min', or seconds into float seconds."""
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return val if val > 0 else None
+    text = str(raw).strip().lower()
+    if not text:
+        return None
+    if ":" in text:
+        parts = text.split(":")
+        try:
+            nums = [float(p) for p in parts]
+        except ValueError:
+            return None
+        if len(nums) == 3:
+            total = nums[0] * 3600.0 + nums[1] * 60.0 + nums[2]
+        elif len(nums) == 2:
+            total = nums[0] * 60.0 + nums[1]
+        else:
+            return None
+        return total if total > 0 else None
+    min_match = re.match(r"^(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)$", text)
+    if min_match:
+        val = float(min_match.group(1)) * 60.0
+        return val if val > 0 else None
+    sec_match = re.match(r"^(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)?$", text)
+    if sec_match:
+        val = float(sec_match.group(1))
+        return val if val > 0 else None
+    return None
 
 
 def _compile_skip_pattern(skip_languages: tuple[str, ...]) -> re.Pattern[str] | None:

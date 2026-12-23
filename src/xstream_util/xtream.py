@@ -258,7 +258,7 @@ class XtreamClient(StreamProvider):
             genre=_opt_str(info.get("genre")),
             release_date=_opt_str(info.get("releasedate") or info.get("release_date")),
             rating=_opt_str(info.get("rating")),
-            duration=_opt_str(info.get("duration")),
+            duration=_opt_str(info.get("duration") or info.get("duration_secs")),
             cover_url=_opt_str(info.get("movie_image") or info.get("cover_big")),
             container_extension=_opt_str(movie_data.get("container_extension")),
         )
@@ -309,7 +309,7 @@ class XtreamClient(StreamProvider):
             season_num=_to_int(ep.get("season"), default=default_season),
             title=str(ep.get("title") or f"Episode {ep.get('episode_num', '')}"),
             container_extension=_opt_str(ep.get("container_extension")),
-            duration=_opt_str(ep_info.get("duration")),
+            duration=_opt_str(ep_info.get("duration") or ep_info.get("duration_secs")),
             plot=_opt_str(ep_info.get("plot")),
         )
 

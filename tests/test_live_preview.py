@@ -343,6 +343,122 @@ class TestLiveStreamPreview(unittest.TestCase):
                         svc.downloads_state_dir, "lease_err", cooldown_seconds=0.0
                     )
 
+    @unittest.skipUnless(HAS_FLASK, "Flask is not installed")
+    def test_remote_stream_info_returns_cached_duration(self) -> None:
+        from xstream_util.models import Episode, ShowItem, ShowMetadata, StreamLink
+        from xstream_util.service import _parse_duration_seconds
+
+        self.assertEqual(_parse_duration_seconds("01:02:03"), 3723.0)
+        self.assertEqual(_parse_duration_seconds("45:30"), 2730.0)
+        self.assertEqual(_parse_duration_seconds("42 min"), 2520.0)
+        self.assertEqual(_parse_duration_seconds("2700"), 2700.0)
+        self.assertIsNone(_parse_duration_seconds("0"))
+        self.assertIsNone(_parse_duration_seconds("not-a-duration"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with MockXtreamServer() as server:
+                cfg = ConnectionConfig(
+                    provider="auto",
+                    url=server.url,
+                    username="testuser",
+                    password="testpass",
+                )
+                svc = XstreamService(config=cfg, cache_dir=tmp)
+                app = create_app(svc)
+                client = app.test_client()
+
+                # 1. VOD duration from cached metadata
+                svc.catalog_db.replace_catalog(
+                    "auto",
+                    ContentType.VOD,
+                    [ShowItem(id="201", name="The Matrix", content_type=ContentType.VOD)],
+                )
+                svc.catalog_db.enrich_catalog_item(
+                    "auto",
+                    ContentType.VOD,
+                    "201",
+                    ShowMetadata(
+                        id="201",
+                        name="The Matrix",
+                        content_type=ContentType.VOD,
+                        duration="02:16:00",
+                    ),
+                )
+                (vod_tok,) = svc.authorize_links(
+                    [
+                        StreamLink(
+                            id="201",
+                            title="The Matrix",
+                            url=f"{server.url}/movie/u/p/201.mkv",
+                            content_type=ContentType.VOD,
+                            show_name="The Matrix",
+                        )
+                    ],
+                    item_id="201",
+                )
+                vod_info = client.get(f"/api/streams/info?token={vod_tok}").get_json()
+                self.assertEqual(vod_info["duration_sec"], 8160.0)
+
+                # 2. Series duration from cached provider_episodes
+                svc.catalog_db.replace_provider_episodes(
+                    "auto",
+                    "301",
+                    [Episode(id="30101", episode_num=1, season_num=1, title="Ep 1", duration="00:46:15")],
+                )
+                (ep_tok,) = svc.authorize_links(
+                    [
+                        StreamLink(
+                            id="30101",
+                            title="Ep 1",
+                            url=f"{server.url}/series/u/p/30101.mkv",
+                            content_type=ContentType.SERIES,
+                            show_name="The Expanse",
+                            season_num=1,
+                            episode_num=1,
+                        )
+                    ],
+                    item_id="301",
+                )
+                ep_info = client.get(f"/api/streams/info?token={ep_tok}").get_json()
+                self.assertEqual(ep_info["duration_sec"], 2775.0)
+
+                # 3. Series fallback to TVMaze library_episodes.runtime (minutes -> seconds)
+                svc.catalog_db.replace_library_episodes(
+                    "the_expanse",
+                    [{"season_num": 1, "episode_num": 2, "title": "Ep 2", "runtime": 44}],
+                )
+                (ep2_tok,) = svc.authorize_links(
+                    [
+                        StreamLink(
+                            id="30102",
+                            title="Ep 2",
+                            url=f"{server.url}/series/u/p/30102.mkv",
+                            content_type=ContentType.SERIES,
+                            show_name="The Expanse",
+                            season_num=1,
+                            episode_num=2,
+                        )
+                    ],
+                    item_id="301",
+                )
+                ep2_info = client.get(f"/api/streams/info?token={ep2_tok}").get_json()
+                self.assertEqual(ep2_info["duration_sec"], 2640.0)
+
+                # 4. Live stream stays None
+                (live_tok,) = svc.authorize_links(
+                    [
+                        StreamLink(
+                            id="101",
+                            title="Live News",
+                            url=f"{server.url}/live/u/p/101.ts",
+                            content_type=ContentType.LIVE,
+                        )
+                    ],
+                    item_id="101",
+                )
+                live_info = client.get(f"/api/streams/info?token={live_tok}").get_json()
+                self.assertIsNone(live_info["duration_sec"])
+
 
 if __name__ == "__main__":
     unittest.main()

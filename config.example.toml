@@ -71,11 +71,16 @@ skip_languages = [
   "YUG",
 ]
 
-# Hide adult / excluded categories and items with is_adult=1 until unlocked with unlock_pin
+# Hide adult / excluded categories and items with is_adult=1 until unlocked (must stay above [profiles.*])
+# Enable/disable category and is_adult filtering (env: XTREAM_ENABLE_CATEGORY_EXCLUSION)
 enable_category_exclusion = true
+# Case-insensitive substring patterns matched against category names (env: XTREAM_EXCLUDE_CATEGORIES)
 exclude_categories = ["ADULT", "XXX", "18+", "PORN"]
+# Also hide items flagged with is_adult=1 by the Xtream provider (env: XTREAM_EXCLUDE_ADULT_FLAG)
 exclude_adult_flag = true
+# PIN for tapping the active Live or Search tab to temporarily unlock (env: XTREAM_UNLOCK_PIN)
 unlock_pin = "1234"
+# How long an unlock session lasts in seconds before auto-locking (3600 = 1 hour, env: XTREAM_UNLOCK_TTL_SECONDS)
 unlock_ttl_seconds = 3600
 
 # Named IPTV service accounts (cached separately under .cache/<profile>/)

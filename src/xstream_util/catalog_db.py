@@ -119,6 +119,7 @@ class CatalogDB:
                     tmdb_id TEXT,
                     added TEXT,
                     is_adult INTEGER NOT NULL DEFAULT 0,
+                    duration TEXT,
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (provider, content_type, provider_item_id)
                 );
@@ -260,6 +261,10 @@ class CatalogDB:
             if "is_adult" not in cat_cols:
                 conn.execute(
                     "ALTER TABLE catalog_items ADD COLUMN is_adult INTEGER NOT NULL DEFAULT 0"
+                )
+            if "duration" not in cat_cols:
+                conn.execute(
+                    "ALTER TABLE catalog_items ADD COLUMN duration TEXT"
                 )
 
     def get_sync_state(self, provider: str, scope: str) -> dict[str, Any] | None:
@@ -459,6 +464,7 @@ class CatalogDB:
                     rating = COALESCE(?, rating),
                     cover_url = COALESCE(?, cover_url),
                     container_extension = COALESCE(?, container_extension),
+                    duration = COALESCE(?, duration),
                     updated_at = ?
                 WHERE provider = ? AND content_type = ? AND provider_item_id = ?
                 """,
@@ -472,6 +478,7 @@ class CatalogDB:
                     meta.rating,
                     meta.cover_url,
                     meta.container_extension,
+                    meta.duration,
                     now,
                     provider,
                     ct_val,
@@ -1599,7 +1606,7 @@ class CatalogDB:
                 episodes = self.get_provider_episodes(provider, str(item_id))
                 if not episodes:
                     return None
-            elif not row["plot"] and not row["container_extension"]:
+            elif not row["plot"] and not row["container_extension"] and not row["duration"]:
                 return None
             return ShowMetadata(
                 id=str(row["provider_item_id"]),
@@ -1611,6 +1618,7 @@ class CatalogDB:
                 genre=row["genre"],
                 release_date=row["release_date"],
                 rating=row["rating"],
+                duration=row["duration"],
                 cover_url=row["cover_url"],
                 container_extension=row["container_extension"],
                 episodes=episodes,
