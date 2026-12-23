@@ -423,7 +423,16 @@ def create_app(service: XstreamService | None = None) -> Any:
         ffmpeg_bin = shutil.which("ffmpeg")
         if not ffmpeg_bin:
             raise ProviderError("ffmpeg is required for live stream preview")
-        cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "error"]
+        cmd = [
+            ffmpeg_bin,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-probesize",
+            "2M",
+            "-analyzeduration",
+            "1500000",
+        ]
         if target.get("user_agent"):
             cmd.extend(["-user_agent", str(target["user_agent"])])
         if start_sec > 0:
@@ -585,7 +594,16 @@ def create_app(service: XstreamService | None = None) -> Any:
             has_ffmpeg=bool(ffmpeg_bin),
         )
         if plan["will_transcode"] and ffmpeg_bin:
-            cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "error"]
+            cmd = [
+            ffmpeg_bin,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-probesize",
+            "2M",
+            "-analyzeduration",
+            "1500000",
+        ]
             if start_sec > 0:
                 cmd.extend(["-noaccurate_seek", "-ss", f"{start_sec:.3f}"])
             cmd.extend(["-i", str(target), "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy"])

@@ -258,7 +258,7 @@ class XtreamClient(StreamProvider):
             genre=_opt_str(info.get("genre")),
             release_date=_opt_str(info.get("releasedate") or info.get("release_date")),
             rating=_opt_str(info.get("rating")),
-            duration=_opt_str(info.get("duration") or info.get("duration_secs")),
+            duration=_opt_str(info.get("duration_secs") or info.get("duration")),
             cover_url=_opt_str(info.get("movie_image") or info.get("cover_big")),
             container_extension=_opt_str(movie_data.get("container_extension")),
         )
@@ -309,9 +309,72 @@ class XtreamClient(StreamProvider):
             season_num=_to_int(ep.get("season"), default=default_season),
             title=str(ep.get("title") or f"Episode {ep.get('episode_num', '')}"),
             container_extension=_opt_str(ep.get("container_extension")),
-            duration=_opt_str(ep_info.get("duration") or ep_info.get("duration_secs")),
+            duration=_opt_str(ep_info.get("duration_secs") or ep_info.get("duration")),
             plot=_opt_str(ep_info.get("plot")),
         )
+
+    def build_stream_links_from_cache(
+        self,
+        content_type: ContentType,
+        item_id: str,
+        *,
+        name: str | None = None,
+        container_extension: str | None = None,
+        episodes: list[Episode] | None = None,
+        season: int | None = None,
+        episode: int | None = None,
+        ext: str | None = None,
+    ) -> list[StreamLink] | None:
+        """Build StreamLink entries from cached metadata without calling the provider."""
+        if content_type == ContentType.VOD:
+            resolved_ext = ext or container_extension
+            if not resolved_ext:
+                return None
+            url = f"{self.base_url}/movie/{self.username}/{self.password}/{item_id}.{resolved_ext}"
+            return [
+                StreamLink(
+                    id=str(item_id),
+                    title=name or f"VOD {item_id}",
+                    url=url,
+                    content_type=ContentType.VOD,
+                    container_extension=resolved_ext,
+                    show_name=name or f"vod_{item_id}",
+                )
+            ]
+
+        if content_type == ContentType.SERIES:
+            if not episodes:
+                return None
+            matched = [
+                ep
+                for ep in episodes
+                if (season is None or ep.season_num == season)
+                and (episode is None or ep.episode_num == episode)
+            ]
+            if not matched:
+                return None
+            if not ext and any(not ep.container_extension for ep in matched):
+                return None
+            show_name = name or f"series_{item_id}"
+            links: list[StreamLink] = []
+            for ep in matched:
+                resolved_ext = ext or ep.container_extension or "mp4"
+                url = f"{self.base_url}/series/{self.username}/{self.password}/{ep.id}.{resolved_ext}"
+                links.append(
+                    StreamLink(
+                        id=ep.id,
+                        title=f"S{ep.season_num:02d}E{ep.episode_num:02d} - {ep.title}",
+                        url=url,
+                        content_type=ContentType.SERIES,
+                        container_extension=resolved_ext,
+                        show_name=show_name,
+                        season_num=ep.season_num,
+                        episode_num=ep.episode_num,
+                    )
+                )
+            return links
+
+        return None
 
     def get_stream_links(
         self,

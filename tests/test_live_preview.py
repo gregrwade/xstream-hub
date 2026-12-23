@@ -139,6 +139,10 @@ class TestLiveStreamPreview(unittest.TestCase):
 
                 self.assertEqual(len(captured_cmds), 2)
                 cmd = captured_cmds[0]
+                self.assertIn("-probesize", cmd)
+                self.assertIn("-analyzeduration", cmd)
+                self.assertLess(cmd.index("-probesize"), cmd.index("-i"))
+                self.assertLess(cmd.index("-analyzeduration"), cmd.index("-i"))
                 self.assertIn("-user_agent", cmd)
                 self.assertIn("TestAgent/1.0", cmd)
                 self.assertTrue(any("testuser/testpass/101" in part for part in cmd))
@@ -399,6 +403,44 @@ class TestLiveStreamPreview(unittest.TestCase):
                 vod_info = client.get(f"/api/streams/info?token={vod_tok}").get_json()
                 self.assertEqual(vod_info["duration_sec"], 8160.0)
 
+                # 1b. Pre-existing VOD row with plot but duration=None fetches & stores duration once
+                svc.catalog_db.replace_catalog(
+                    "auto",
+                    ContentType.VOD,
+                    [ShowItem(id="202", name="Cached Movie", content_type=ContentType.VOD, plot="Has plot")],
+                )
+                (vod2_tok,) = svc.authorize_links(
+                    [
+                        StreamLink(
+                            id="202",
+                            title="Cached Movie",
+                            url=f"{server.url}/movie/u/p/202.mkv",
+                            content_type=ContentType.VOD,
+                            show_name="Cached Movie",
+                        )
+                    ],
+                    item_id="202",
+                )
+                with patch.object(
+                    svc.provider,
+                    "get_metadata",
+                    return_value=ShowMetadata(
+                        id="202",
+                        name="Cached Movie",
+                        content_type=ContentType.VOD,
+                        plot="Has plot",
+                        duration="01:30:00",
+                    ),
+                ) as m_meta:
+                    vod2_info = client.get(f"/api/streams/info?token={vod2_tok}").get_json()
+                    self.assertEqual(vod2_info["duration_sec"], 5400.0)
+                    m_meta.assert_called_once_with(ContentType.VOD, "202")
+                # Second call serves from DB with zero provider calls
+                with patch.object(svc.provider, "get_metadata") as m_meta2:
+                    vod2_info_cached = client.get(f"/api/streams/info?token={vod2_tok}").get_json()
+                    self.assertEqual(vod2_info_cached["duration_sec"], 5400.0)
+                    m_meta2.assert_not_called()
+
                 # 2. Series duration from cached provider_episodes
                 svc.catalog_db.replace_provider_episodes(
                     "auto",
@@ -458,6 +500,49 @@ class TestLiveStreamPreview(unittest.TestCase):
                 )
                 live_info = client.get(f"/api/streams/info?token={live_tok}").get_json()
                 self.assertIsNone(live_info["duration_sec"])
+
+    def test_get_stream_links_uses_cached_catalog_metadata(self) -> None:
+        from xstream_util.models import Episode, ShowItem
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with MockXtreamServer() as server:
+                cfg = ConnectionConfig(
+                    provider="auto",
+                    url=server.url,
+                    username="testuser",
+                    password="testpass",
+                )
+                svc = XstreamService(config=cfg, cache_dir=tmp)
+
+                # Seed cached VOD item with container_extension and series episode list.
+                svc.catalog_db.replace_catalog(
+                    "auto",
+                    ContentType.VOD,
+                    [ShowItem(id="201", name="The Matrix", content_type=ContentType.VOD, container_extension="mkv")],
+                )
+                svc.catalog_db.replace_catalog(
+                    "auto",
+                    ContentType.SERIES,
+                    [ShowItem(id="301", name="The Expanse", content_type=ContentType.SERIES)],
+                )
+                svc.catalog_db.replace_provider_episodes(
+                    "auto",
+                    "301",
+                    [Episode(id="30101", episode_num=1, season_num=1, title="Dulcinea", container_extension="mp4")],
+                )
+
+                with patch.object(svc.provider, "get_stream_links") as m_remote:
+                    vod_links = svc.get_stream_links(ContentType.VOD, "201")
+                    ep_links = svc.get_stream_links(ContentType.SERIES, "301", season=1, episode=1)
+                    m_remote.assert_not_called()
+
+                self.assertEqual(len(vod_links), 1)
+                self.assertIn("/movie/testuser/testpass/201.mkv", vod_links[0].url)
+                self.assertEqual(vod_links[0].show_name, "The Matrix")
+
+                self.assertEqual(len(ep_links), 1)
+                self.assertIn("/series/testuser/testpass/30101.mp4", ep_links[0].url)
+                self.assertEqual(ep_links[0].show_name, "The Expanse")
 
 
 if __name__ == "__main__":

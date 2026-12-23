@@ -462,20 +462,56 @@ class XstreamService:
         episode: int | None = None,
         ext: str | None = None,
     ) -> list[StreamLink]:
-        links = self.provider.get_stream_links(
-            content_type,
-            item_id,
-            season=season,
-            episode=episode,
-            ext=ext,
-        )
+        links: list[StreamLink] | None = None
+        if self._use_db_cache and hasattr(self.provider, "build_stream_links_from_cache"):
+            cached_builder = self.provider.build_stream_links_from_cache
+            if content_type == ContentType.VOD:
+                rows = self.catalog_db.get_catalog_item_by_id_or_slug(
+                    str(item_id), content_type=ContentType.VOD, provider=self.provider_name
+                )
+                row = next((r for r in rows if str(r.get("provider_item_id")) == str(item_id)), None)
+                if row is not None:
+                    links = cached_builder(
+                        content_type,
+                        str(item_id),
+                        name=row.get("name"),
+                        container_extension=row.get("container_extension"),
+                        ext=ext,
+                    )
+            elif content_type == ContentType.SERIES:
+                cached_eps = self.catalog_db.get_provider_episodes(self.provider_name, str(item_id))
+                if cached_eps:
+                    rows = self.catalog_db.get_catalog_item_by_id_or_slug(
+                        str(item_id), content_type=ContentType.SERIES, provider=self.provider_name
+                    )
+                    row = next((r for r in rows if str(r.get("provider_item_id")) == str(item_id)), None)
+                    links = cached_builder(
+                        content_type,
+                        str(item_id),
+                        name=row.get("name") if row else None,
+                        episodes=cached_eps,
+                        season=season,
+                        episode=episode,
+                        ext=ext,
+                    )
+
+        from_cache = links is not None
+        if links is None:
+            links = self.provider.get_stream_links(
+                content_type,
+                item_id,
+                season=season,
+                episode=episode,
+                ext=ext,
+            )
         logger.info(
-            "[%s] get_stream_links type=%s id=%s season=%r episode=%r -> %d",
+            "[%s] get_stream_links type=%s id=%s season=%r episode=%r cached=%s -> %d",
             self.provider_name,
             content_type.value,
             item_id,
             season,
             episode,
+            from_cache,
             len(links),
         )
         return links
@@ -578,7 +614,16 @@ class XstreamService:
                 self.provider_name, ContentType.VOD, str(item_id), max_age=None
             )
             if meta and meta.duration:
-                return _parse_duration_seconds(meta.duration)
+                parsed = _parse_duration_seconds(meta.duration)
+                if parsed is not None:
+                    return parsed
+            if self.provider_name != "cache":
+                try:
+                    fetched = self._fetch_and_store_metadata(ContentType.VOD, str(item_id))
+                    if fetched.duration:
+                        return _parse_duration_seconds(fetched.duration)
+                except ProviderError:
+                    pass
             return None
 
         if raw_type == ContentType.SERIES.value:
@@ -1906,6 +1951,12 @@ class XstreamService:
                     )
             except ProviderError:
                 pass
+        elif item_id and not primary.get("duration") and self.provider_name != "cache":
+            # Backfill VOD duration in the background so opening Stream has the seek bar ready.
+            self._trigger_library_bg_refresh(
+                f"meta:vod:{item_id}",
+                lambda iid=item_id: self._fetch_and_store_metadata(ContentType.VOD, iid),
+            )
         base = dict(lib) if lib is not None else dict(primary)
         if "cast_text" in base:
             base["cast"] = base.pop("cast_text")
