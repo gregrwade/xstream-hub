@@ -16,7 +16,16 @@ import {
 import { LiveBrowser } from "@/components/LiveBrowser";
 import { MediaPreview } from "@/components/MediaPreview";
 import { SearchBrowser } from "@/components/SearchBrowser";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 
 type ActiveView = "downloads" | "search" | "library" | "live" | "preview";
 
@@ -176,6 +185,13 @@ export function App() {
   );
   const [theaterMode, setTheaterMode] = useState(false);
   const [libraryRefreshKey, setLibraryRefreshKey] = useState(0);
+  const [adultEnabled, setAdultEnabled] = useState(false);
+  const [adultUnlocked, setAdultUnlocked] = useState(false);
+  const [adultRefreshKey, setAdultRefreshKey] = useState(0);
+  const [pinDialogOpen, setPinDialogOpen] = useState(false);
+  const [pinInput, setPinInput] = useState("");
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinBusy, setPinBusy] = useState(false);
   const notifyLibraryChanged = useCallback(
     () => setLibraryRefreshKey((k) => k + 1),
     []
@@ -194,10 +210,69 @@ export function App() {
       .catch(() => {
         // Ignore version lookup failures
       });
+    fetch("/api/adult/status")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { enabled?: boolean; unlocked?: boolean } | null) => {
+        if (!cancelled && body) {
+          setAdultEnabled(Boolean(body.enabled));
+          setAdultUnlocked(Boolean(body.unlocked));
+        }
+      })
+      .catch(() => {
+        // Ignore adult status lookup failures
+      });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  async function handlePinUnlock(e: React.FormEvent) {
+    e.preventDefault();
+    setPinBusy(true);
+    setPinError(null);
+    try {
+      const res = await fetch("/api/adult/unlock", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: pinInput }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        unlocked?: boolean;
+      };
+      if (!res.ok) {
+        setPinError(body.error || "Invalid PIN");
+        setPinInput("");
+        return;
+      }
+      setAdultUnlocked(true);
+      setAdultRefreshKey((k) => k + 1);
+      setPinDialogOpen(false);
+      setPinInput("");
+    } catch (err) {
+      setPinError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPinBusy(false);
+    }
+  }
+
+  async function handleAdultLock() {
+    setPinBusy(true);
+    setPinError(null);
+    try {
+      await fetch("/api/adult/lock", { method: "POST" });
+      setAdultUnlocked(false);
+      setAdultRefreshKey((k) => k + 1);
+      if (route.view === "live" && route.liveChannelId) {
+        window.location.hash = "#/live";
+      }
+      setPinDialogOpen(false);
+    } catch (err) {
+      setPinError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPinBusy(false);
+    }
+  }
 
   async function handleClearCache() {
     setClearingCache(true);
@@ -259,6 +334,16 @@ export function App() {
   }, [theaterMode]);
 
   function navigate(next: ActiveView) {
+    if (
+      (next === "live" || next === "search") &&
+      route.view === next &&
+      adultEnabled
+    ) {
+      setPinError(null);
+      setPinInput("");
+      setPinDialogOpen(true);
+      return;
+    }
     if (next === "library" && route.view !== "library" && lastLibraryHash) {
       window.location.hash = lastLibraryHash;
       return;
@@ -314,6 +399,12 @@ export function App() {
               >
                 <Radio className="size-3.5 md:size-4" />
                 Live
+                {adultEnabled && adultUnlocked && (
+                  <span
+                    className="size-1.5 rounded-full bg-amber-500"
+                    title="Filtered categories unlocked"
+                  />
+                )}
               </Button>
               <Button
                 variant={route.view === "search" ? "secondary" : "ghost"}
@@ -323,6 +414,12 @@ export function App() {
               >
                 <Search className="size-3.5 md:size-4" />
                 Search
+                {adultEnabled && adultUnlocked && (
+                  <span
+                    className="size-1.5 rounded-full bg-amber-500"
+                    title="Filtered categories unlocked"
+                  />
+                )}
               </Button>
               <Button
                 variant={route.view === "downloads" ? "secondary" : "ghost"}
@@ -393,6 +490,7 @@ export function App() {
             <SearchBrowser
               onOpenItem={openLibraryItem}
               onLibraryChanged={notifyLibraryChanged}
+              refreshKey={adultRefreshKey}
             />
           </div>
         )}
@@ -420,9 +518,12 @@ export function App() {
                 route.view === "live" ? route.liveChannelId : null
               }
               onSelectChannel={openLiveChannel}
-              onClearChannel={() => navigate("live")}
+              onClearChannel={() => {
+                window.location.hash = "#/live";
+              }}
               theaterMode={theaterMode}
               onToggleTheater={() => setTheaterMode((t) => !t)}
+              refreshKey={adultRefreshKey}
             />
           </div>
         )}
@@ -432,6 +533,80 @@ export function App() {
           </div>
         )}
       </main>
+
+      <AlertDialog open={pinDialogOpen} onOpenChange={setPinDialogOpen}>
+        <AlertDialogContent>
+          {adultUnlocked ? (
+            <>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Filtered categories unlocked</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Excluded categories are currently visible in Live and Search.
+                  Lock again to hide them immediately.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              {pinError && (
+                <p className="text-sm text-destructive">{pinError}</p>
+              )}
+              <AlertDialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={pinBusy}
+                  onClick={() => setPinDialogOpen(false)}
+                >
+                  Keep Unlocked
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={pinBusy}
+                  onClick={handleAdultLock}
+                >
+                  {pinBusy ? "Locking..." : "Lock Now"}
+                </Button>
+              </AlertDialogFooter>
+            </>
+          ) : (
+            <form onSubmit={handlePinUnlock} className="space-y-4">
+              <AlertDialogHeader>
+                <AlertDialogTitle>Enter PIN</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Enter the unlock PIN to temporarily show excluded categories
+                  in Live and Search.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <div className="space-y-2">
+                <Input
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  autoFocus
+                  placeholder="PIN"
+                  value={pinInput}
+                  onChange={(e) => setPinInput(e.target.value)}
+                />
+                {pinError && (
+                  <p className="text-sm text-destructive">{pinError}</p>
+                )}
+              </div>
+              <AlertDialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={pinBusy}
+                  onClick={() => setPinDialogOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={pinBusy || !pinInput}>
+                  {pinBusy ? "Unlocking..." : "Unlock"}
+                </Button>
+              </AlertDialogFooter>
+            </form>
+          )}
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

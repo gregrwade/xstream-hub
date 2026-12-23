@@ -64,12 +64,14 @@ export function LiveBrowser({
   onClearChannel,
   theaterMode,
   onToggleTheater,
+  refreshKey = 0,
 }: {
   activeChannelId: string | null;
   onSelectChannel: (channelId: string) => void;
   onClearChannel: () => void;
   theaterMode?: boolean;
   onToggleTheater?: () => void;
+  refreshKey?: number;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [categories, setCategories] = useState<LiveCategory[]>([]);
@@ -128,7 +130,7 @@ export function LiveBrowser({
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
-  // Load live categories once
+  // Load live categories (and reload when lock state changes)
   useEffect(() => {
     let cancelled = false;
     fetch("/api/live/categories")
@@ -137,7 +139,19 @@ export function LiveBrowser({
         return (await res.json()) as { categories: LiveCategory[] };
       })
       .then((payload) => {
-        if (!cancelled) setCategories(payload.categories ?? []);
+        if (!cancelled) {
+          const nextCats = payload.categories ?? [];
+          setCategories(nextCats);
+          if (
+            selectedCategory.toUpperCase() !== "ALL" &&
+            !nextCats.some(
+              (c) => c.name.toLowerCase() === selectedCategory.toLowerCase()
+            )
+          ) {
+            setSelectedCategory("ALL");
+            setOffset(0);
+          }
+        }
       })
       .catch(() => {
         if (!cancelled) setCategories([]);
@@ -145,7 +159,7 @@ export function LiveBrowser({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshKey]);
 
   // Load channels list
   useEffect(() => {
@@ -186,7 +200,7 @@ export function LiveBrowser({
     return () => {
       cancelled = true;
     };
-  }, [selectedCategory, isMobile, search, offset]);
+  }, [selectedCategory, isMobile, search, offset, refreshKey]);
 
   // Load active channel stream tokens
   useEffect(() => {

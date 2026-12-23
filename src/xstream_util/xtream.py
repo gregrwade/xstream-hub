@@ -58,6 +58,12 @@ def _to_int(value: Any, default: int = 0) -> int:
         return default
 
 
+def _to_bool_flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in ("1", "true", "yes")
+
+
 class XtreamClient(StreamProvider):
     """Xtream Codes player_api.php client."""
 
@@ -210,6 +216,7 @@ class XtreamClient(StreamProvider):
                     genre=_opt_str(entry.get("genre")),
                     release_date=_opt_str(entry.get("releaseDate") or entry.get("release_date")),
                     tmdb_id=_opt_str(entry.get("tmdb")),
+                    is_adult=_to_bool_flag(entry.get("is_adult")),
                 )
             )
         return items

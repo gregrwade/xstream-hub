@@ -71,6 +71,13 @@ skip_languages = [
   "YUG",
 ]
 
+# Hide adult / excluded categories and items with is_adult=1 until unlocked with unlock_pin
+enable_category_exclusion = true
+exclude_categories = ["ADULT", "XXX", "18+", "PORN"]
+exclude_adult_flag = true
+unlock_pin = "1234"
+unlock_ttl_seconds = 3600
+
 # Named IPTV service accounts (cached separately under .cache/<profile>/)
 [profiles.YOUR_IPTV_PROVIDER_NAME]
 url = "http://blah.blah.com"

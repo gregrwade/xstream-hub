@@ -13,6 +13,11 @@ DEFAULT_PROVIDER = "auto"
 DEFAULT_MAX_AGE = 86400.0
 DEFAULT_DOWNLOADS_DIR = "./downloads"
 DEFAULT_SKIP_LANGUAGES: tuple[str, ...] = ()
+DEFAULT_ENABLE_CATEGORY_EXCLUSION = True
+DEFAULT_EXCLUDE_CATEGORIES: tuple[str, ...] = ("ADULT", "XXX", "18+", "PORN")
+DEFAULT_EXCLUDE_ADULT_FLAG = True
+DEFAULT_UNLOCK_PIN = "1234"
+DEFAULT_UNLOCK_TTL_SECONDS = 3600
 
 
 class ConfigError(Exception):
@@ -33,6 +38,11 @@ class ConnectionConfig:
     max_age: float = DEFAULT_MAX_AGE
     downloads_dir: str = DEFAULT_DOWNLOADS_DIR
     skip_languages: tuple[str, ...] = DEFAULT_SKIP_LANGUAGES
+    enable_category_exclusion: bool = DEFAULT_ENABLE_CATEGORY_EXCLUSION
+    exclude_categories: tuple[str, ...] = DEFAULT_EXCLUDE_CATEGORIES
+    exclude_adult_flag: bool = DEFAULT_EXCLUDE_ADULT_FLAG
+    unlock_pin: str = DEFAULT_UNLOCK_PIN
+    unlock_ttl_seconds: int = DEFAULT_UNLOCK_TTL_SECONDS
     title: str | None = None
     config_path: str | None = None
     data_dir: str | None = None
@@ -163,6 +173,33 @@ def _pick_float(
     if value < 0:
         raise ConfigError(f"{file_key} must be non-negative, got {value}")
     return value
+
+
+def _pick_bool(
+    cli_val: Any,
+    env_key: str,
+    file_data: dict[str, Any],
+    file_key: str,
+    default: bool,
+) -> bool:
+    raw: Any = None
+    if cli_val is not None:
+        raw = cli_val
+    elif env_key in os.environ and os.environ[env_key].strip() != "":
+        raw = os.environ[env_key]
+    elif file_key in file_data and file_data[file_key] is not None:
+        raw = file_data[file_key]
+
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return raw
+    norm = str(raw).strip().lower()
+    if norm in ("1", "true", "yes", "on"):
+        return True
+    if norm in ("0", "false", "no", "off"):
+        return False
+    raise ConfigError(f"Invalid boolean value for {file_key}: {raw!r}")
 
 
 def _pick_str_list(
@@ -306,6 +343,45 @@ def load_config(
             file_data,
             "skip_languages",
             default=DEFAULT_SKIP_LANGUAGES,
+        ),
+        enable_category_exclusion=_pick_bool(
+            overrides.get("enable_category_exclusion"),
+            "XTREAM_ENABLE_CATEGORY_EXCLUSION",
+            file_data,
+            "enable_category_exclusion",
+            default=DEFAULT_ENABLE_CATEGORY_EXCLUSION,
+        ),
+        exclude_categories=_pick_str_list(
+            overrides.get("exclude_categories"),
+            False,
+            "XTREAM_EXCLUDE_CATEGORIES",
+            file_data,
+            "exclude_categories",
+            default=DEFAULT_EXCLUDE_CATEGORIES,
+        ),
+        exclude_adult_flag=_pick_bool(
+            overrides.get("exclude_adult_flag"),
+            "XTREAM_EXCLUDE_ADULT_FLAG",
+            file_data,
+            "exclude_adult_flag",
+            default=DEFAULT_EXCLUDE_ADULT_FLAG,
+        ),
+        unlock_pin=(
+            _pick_str(
+                overrides.get("unlock_pin"),
+                "XTREAM_UNLOCK_PIN",
+                file_data,
+                "unlock_pin",
+                default=DEFAULT_UNLOCK_PIN,
+            )
+            or DEFAULT_UNLOCK_PIN
+        ),
+        unlock_ttl_seconds=_pick_int(
+            overrides.get("unlock_ttl_seconds"),
+            "XTREAM_UNLOCK_TTL_SECONDS",
+            file_data,
+            "unlock_ttl_seconds",
+            default=DEFAULT_UNLOCK_TTL_SECONDS,
         ),
         title=profile_name or file_data.get("title"),
         config_path=str(loaded_config_path.resolve()) if loaded_config_path else None,

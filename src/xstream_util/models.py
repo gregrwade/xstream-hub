@@ -49,6 +49,7 @@ class ShowItem:
     genre: str | None = None
     release_date: str | None = None
     tmdb_id: str | None = None
+    is_adult: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)

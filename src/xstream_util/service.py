@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import hmac
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -154,6 +155,56 @@ class XstreamService:
     def _is_skipped_text(self, text: str | None) -> bool:
         return bool(text and self._skip_pattern and self._skip_pattern.search(text))
 
+    @property
+    def adult_exclusion_enabled(self) -> bool:
+        return bool(
+            self.config.enable_category_exclusion
+            and (self.config.exclude_categories or self.config.exclude_adult_flag)
+        )
+
+    def verify_unlock_pin(self, pin: str) -> bool:
+        expected = str(self.config.unlock_pin or "")
+        if not expected:
+            return False
+        return hmac.compare_digest(str(pin or ""), expected)
+
+    def _is_excluded_category(self, category_name: str | None) -> bool:
+        if not category_name or not self.config.enable_category_exclusion:
+            return False
+        lowered = category_name.lower()
+        return any(pat.lower() in lowered for pat in self.config.exclude_categories if pat.strip())
+
+    def _excluded_category_names(
+        self,
+        content_type: ContentType | None,
+        *,
+        include_excluded: bool,
+    ) -> set[str]:
+        if (
+            include_excluded
+            or not self.config.enable_category_exclusion
+            or not self.config.exclude_categories
+        ):
+            return set()
+        types = [content_type] if content_type is not None else [ContentType.SERIES, ContentType.VOD]
+        excluded: set[str] = set()
+        for ct in types:
+            for row in self.catalog_db.get_categories(self.provider_name, ct):
+                name = str(row.get("name") or "")
+                if self._is_excluded_category(name):
+                    excluded.add(name.lower())
+            for name in self.catalog_db.get_distinct_item_categories(self.provider_name, ct):
+                if self._is_excluded_category(name):
+                    excluded.add(name.lower())
+        return excluded
+
+    def _should_exclude_adult_flag(self, *, include_excluded: bool) -> bool:
+        return bool(
+            not include_excluded
+            and self.config.enable_category_exclusion
+            and self.config.exclude_adult_flag
+        )
+
     @classmethod
     def from_config(
         cls,
@@ -210,6 +261,8 @@ class XstreamService:
         self,
         content_type: ContentType,
         search: str | None = None,
+        *,
+        include_excluded: bool = False,
     ) -> list[Category]:
         if self._use_db_cache:
             scope = f"categories_{content_type.value}"
@@ -250,6 +303,11 @@ class XstreamService:
                 c for c in categories
                 if c.id.lower() == "all" or not self._is_skipped_text(c.name)
             ]
+        if not include_excluded and self.config.enable_category_exclusion and self.config.exclude_categories:
+            categories = [
+                c for c in categories
+                if c.id.lower() == "all" or not self._is_excluded_category(c.name)
+            ]
         if search:
             q = search.lower()
             categories = [c for c in categories if q in c.name.lower()]
@@ -267,10 +325,13 @@ class XstreamService:
         content_type: ContentType,
         category: str | None = None,
         search: str | None = None,
+        *,
+        include_excluded: bool = False,
     ) -> list[ShowItem]:
         effective_category = (
             None if (category and category.lower() == "all") else category
         )
+        exclude_adult = self._should_exclude_adult_flag(include_excluded=include_excluded)
         if self._use_db_cache:
             scope = f"catalog_{content_type.value}"
             state = self.catalog_db.get_sync_state(self.provider_name, scope)
@@ -281,17 +342,27 @@ class XstreamService:
                     f"list:{content_type.value}",
                     lambda ct=content_type: self._refresh_catalog_from_remote(ct),
                 )
+            excluded_cats = self._excluded_category_names(
+                content_type, include_excluded=include_excluded
+            )
             items = self.catalog_db.get_catalog_items(
                 content_type=content_type,
                 provider=self.provider_name,
                 category=effective_category,
                 search=search,
+                exclude_categories=excluded_cats or None,
+                exclude_adult=exclude_adult,
             )
             if self._skip_pattern:
                 items = [
                     i for i in items
                     if not self._is_skipped_text(i.name)
                     and not self._is_skipped_text(i.category)
+                ]
+            if not include_excluded and self.config.enable_category_exclusion and self.config.exclude_categories:
+                items = [
+                    i for i in items
+                    if not self._is_excluded_category(i.category)
                 ]
         else:
             items = self.provider.list_shows(
@@ -317,6 +388,12 @@ class XstreamService:
                 ]
             if effective_category is None and search is None:
                 self.catalog_db.replace_catalog(self.provider_name, content_type, items)
+            if not include_excluded and self.config.enable_category_exclusion:
+                items = [
+                    i for i in items
+                    if not (exclude_adult and i.is_adult)
+                    and not self._is_excluded_category(i.category)
+                ]
         logger.info(
             "[%s] list_shows type=%s category=%r search=%r -> %d",
             self.provider_name,
@@ -1453,6 +1530,7 @@ class XstreamService:
         released_from: str | None = None,
         released_to: str | None = None,
         in_library: bool = False,
+        include_excluded: bool = False,
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, Any]:
@@ -1464,6 +1542,16 @@ class XstreamService:
             raise ValueError("Search query 'q' must be at least 2 characters when no other filters are set")
         if not in_library:
             self._ensure_catalog_loaded(content_type)
+        excluded_cats = (
+            set()
+            if in_library
+            else self._excluded_category_names(content_type, include_excluded=include_excluded)
+        )
+        exclude_adult = (
+            False
+            if in_library
+            else self._should_exclude_adult_flag(include_excluded=include_excluded)
+        )
         result = self.catalog_db.search_catalog(
             q=q,
             content_type=content_type,
@@ -1477,6 +1565,8 @@ class XstreamService:
             released_to=released_to,
             in_library=in_library,
             provider=None if in_library else self.provider_name,
+            exclude_categories=excluded_cats or None,
+            exclude_adult=exclude_adult,
             limit=limit,
             offset=offset,
         )
@@ -1511,6 +1601,7 @@ class XstreamService:
         *,
         content_type: ContentType | None = None,
         in_library: bool = False,
+        include_excluded: bool = False,
         q: str | None = None,
         sort: str = "count",
         limit: int = 100,
@@ -1518,6 +1609,16 @@ class XstreamService:
     ) -> dict[str, Any]:
         if not in_library:
             self._ensure_catalog_loaded(content_type)
+        excluded_cats = (
+            set()
+            if in_library
+            else self._excluded_category_names(content_type, include_excluded=include_excluded)
+        )
+        exclude_adult = (
+            False
+            if in_library
+            else self._should_exclude_adult_flag(include_excluded=include_excluded)
+        )
         return self.catalog_db.list_facets(
             field,
             content_type=content_type,
@@ -1527,6 +1628,8 @@ class XstreamService:
             limit=limit,
             offset=offset,
             provider=None if in_library else self.provider_name,
+            exclude_categories=excluded_cats or None,
+            exclude_adult=exclude_adult,
         )
 
     def available_facets(
@@ -1534,13 +1637,26 @@ class XstreamService:
         *,
         content_type: ContentType | None = None,
         in_library: bool = False,
+        include_excluded: bool = False,
     ) -> list[str]:
         if not in_library:
             self._ensure_catalog_loaded(content_type)
+        excluded_cats = (
+            set()
+            if in_library
+            else self._excluded_category_names(content_type, include_excluded=include_excluded)
+        )
+        exclude_adult = (
+            False
+            if in_library
+            else self._should_exclude_adult_flag(include_excluded=include_excluded)
+        )
         return self.catalog_db.available_facets(
             content_type=content_type,
             in_library=in_library,
             provider=None if in_library else self.provider_name,
+            exclude_categories=excluded_cats or None,
+            exclude_adult=exclude_adult,
         )
 
     def search_library_episodes(

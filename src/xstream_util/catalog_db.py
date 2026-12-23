@@ -118,6 +118,7 @@ class CatalogDB:
                     container_extension TEXT,
                     tmdb_id TEXT,
                     added TEXT,
+                    is_adult INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (provider, content_type, provider_item_id)
                 );
@@ -252,6 +253,14 @@ class CatalogDB:
                 }
                 if "rating" not in cols:
                     conn.execute(f"ALTER TABLE {tbl} ADD COLUMN rating TEXT")
+            cat_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(catalog_items)").fetchall()
+            }
+            if "is_adult" not in cat_cols:
+                conn.execute(
+                    "ALTER TABLE catalog_items ADD COLUMN is_adult INTEGER NOT NULL DEFAULT 0"
+                )
 
     def get_sync_state(self, provider: str, scope: str) -> dict[str, Any] | None:
         with self._connect() as conn:
@@ -335,6 +344,7 @@ class CatalogDB:
                     item.container_extension,
                     item.tmdb_id,
                     item.added,
+                    1 if item.is_adult else 0,
                     now,
                 )
             )
@@ -378,8 +388,8 @@ class CatalogDB:
                     INSERT INTO catalog_items (
                         provider, content_type, provider_item_id, slug, name, category,
                         plot, cast_text, director, genre, release_date, year, rating,
-                        cover_url, container_extension, tmdb_id, added, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        cover_url, container_extension, tmdb_id, added, is_adult, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     item_rows,
                 )
@@ -526,6 +536,8 @@ class CatalogDB:
         provider: str | None = None,
         category: str | None = None,
         search: str | None = None,
+        exclude_categories: set[str] | frozenset[str] | None = None,
+        exclude_adult: bool = False,
     ) -> list[ShowItem]:
         clauses = ["content_type = ?"]
         params: list[Any] = [content_type.value]
@@ -538,10 +550,20 @@ class CatalogDB:
         if search:
             clauses.append("LOWER(name) LIKE ?")
             params.append(f"%{search.lower()}%")
+        if exclude_adult:
+            clauses.append("COALESCE(is_adult, 0) = 0")
+        if exclude_categories:
+            sorted_exc = sorted(c.lower() for c in exclude_categories)
+            placeholders = ", ".join("?" for _ in sorted_exc)
+            clauses.append(
+                f"(category IS NULL OR LOWER(category) NOT IN ({placeholders}))"
+            )
+            params.extend(sorted_exc)
 
         sql = f"""
             SELECT provider_item_id, slug, name, category, plot, cast_text, director,
-                   genre, release_date, rating, cover_url, container_extension, tmdb_id, added
+                   genre, release_date, rating, cover_url, container_extension, tmdb_id,
+                   added, COALESCE(is_adult, 0) AS is_adult
             FROM catalog_items
             WHERE {' AND '.join(clauses)}
             ORDER BY name COLLATE NOCASE ASC
@@ -565,6 +587,7 @@ class CatalogDB:
                 genre=r["genre"],
                 release_date=r["release_date"],
                 tmdb_id=r["tmdb_id"],
+                is_adult=bool(r["is_adult"]),
             )
             for r in rows
         ]
@@ -1150,6 +1173,8 @@ class CatalogDB:
         released_to: str | None = None,
         in_library: bool = False,
         provider: str | None = None,
+        exclude_categories: set[str] | frozenset[str] | None = None,
+        exclude_adult: bool = False,
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, Any]:
@@ -1162,6 +1187,17 @@ class CatalogDB:
         if not in_library and provider:
             clauses.append(f"{alias}.provider = ?")
             params.append(provider)
+
+        if not in_library and exclude_adult:
+            clauses.append(f"COALESCE({alias}.is_adult, 0) = 0")
+
+        if not in_library and exclude_categories:
+            sorted_exc = sorted(c.lower() for c in exclude_categories)
+            placeholders = ", ".join("?" for _ in sorted_exc)
+            clauses.append(
+                f"({alias}.category IS NULL OR LOWER({alias}.category) NOT IN ({placeholders}))"
+            )
+            params.extend(sorted_exc)
 
         if content_type is not None:
             clauses.append(f"{alias}.content_type = ?")
@@ -1261,6 +1297,8 @@ class CatalogDB:
                 d["id"] = d.pop("provider_item_id")
             else:
                 d["id"] = d["slug"]
+            if "is_adult" in d:
+                d["is_adult"] = bool(d["is_adult"])
             d["in_library"] = (str(d["content_type"]), str(d["slug"])) in lib_keys
             items.append(d)
 
@@ -1283,6 +1321,8 @@ class CatalogDB:
         limit: int = 100,
         offset: int = 0,
         provider: str | None = None,
+        exclude_categories: set[str] | frozenset[str] | None = None,
+        exclude_adult: bool = False,
     ) -> dict[str, Any]:
         norm_field = field.strip().lower()
         if norm_field not in FACET_FIELDS:
@@ -1300,37 +1340,65 @@ class CatalogDB:
                 offset=offset,
             )
 
-        clauses = ["field = ?"]
+        needs_item_join = bool(exclude_adult or (exclude_categories and norm_field != "categories"))
+        prefix = "cf." if needs_item_join else ""
+        clauses = [f"{prefix}field = ?"]
         params: list[Any] = [norm_field]
         if provider:
-            clauses.append("provider = ?")
+            clauses.append(f"{prefix}provider = ?")
             params.append(provider)
         if content_type is not None:
-            clauses.append("content_type = ?")
+            clauses.append(f"{prefix}content_type = ?")
             params.append(content_type.value)
         if q and q.strip():
-            clauses.append("LOWER(value) LIKE ?")
+            clauses.append(f"LOWER({prefix}value) LIKE ?")
             params.append(f"%{q.strip().lower()}%")
 
+        if needs_item_join:
+            from_sql = (
+                "catalog_facets cf JOIN catalog_items ci "
+                "ON ci.provider = cf.provider "
+                "AND ci.content_type = cf.content_type "
+                "AND ci.provider_item_id = cf.provider_item_id"
+            )
+            if exclude_adult:
+                clauses.append("COALESCE(ci.is_adult, 0) = 0")
+            if exclude_categories:
+                sorted_exc = sorted(c.lower() for c in exclude_categories)
+                placeholders = ", ".join("?" for _ in sorted_exc)
+                clauses.append(
+                    f"(ci.category IS NULL OR LOWER(ci.category) NOT IN ({placeholders}))"
+                )
+                params.extend(sorted_exc)
+            value_expr = "cf.value"
+        else:
+            from_sql = "catalog_facets"
+            if exclude_categories and norm_field == "categories":
+                sorted_exc = sorted(c.lower() for c in exclude_categories)
+                placeholders = ", ".join("?" for _ in sorted_exc)
+                clauses.append(f"LOWER(value) NOT IN ({placeholders})")
+                params.extend(sorted_exc)
+            value_expr = "value"
+
         order_sql = (
-            "value COLLATE NOCASE ASC"
+            "val COLLATE NOCASE ASC"
             if sort == "name"
-            else "cnt DESC, value COLLATE NOCASE ASC"
+            else "cnt DESC, val COLLATE NOCASE ASC"
         )
         where_sql = " AND ".join(clauses)
 
         with self._connect() as conn:
             total_row = conn.execute(
-                f"SELECT COUNT(DISTINCT value) AS cnt FROM catalog_facets WHERE {where_sql}",
+                f"SELECT COUNT(DISTINCT {value_expr}) AS cnt FROM {from_sql} WHERE {where_sql}",
                 params,
             ).fetchone()
             total = int(total_row["cnt"]) if total_row is not None else 0
             rows = conn.execute(
                 f"""
-                SELECT value, COUNT(*) AS cnt
-                FROM catalog_facets
+                SELECT {value_expr} AS val, COUNT(*) AS cnt
+                FROM {from_sql}
                 WHERE {where_sql}
-                GROUP BY value
+                GROUP BY {value_expr}
                 ORDER BY {order_sql}
                 LIMIT ? OFFSET ?
                 """,
@@ -1344,7 +1412,7 @@ class CatalogDB:
             "total": total,
             "limit": int(limit),
             "offset": int(offset),
-            "items": [{"value": str(r["value"]), "count": int(r["cnt"])} for r in rows],
+            "items": [{"value": str(r["val"]), "count": int(r["cnt"])} for r in rows],
         }
 
     def _list_library_facets(
@@ -1406,6 +1474,8 @@ class CatalogDB:
         content_type: ContentType | None = None,
         in_library: bool = False,
         provider: str | None = None,
+        exclude_categories: set[str] | frozenset[str] | None = None,
+        exclude_adult: bool = False,
     ) -> list[str]:
         available: list[str] = []
         for field in FACET_FIELDS:
@@ -1415,6 +1485,8 @@ class CatalogDB:
                 in_library=in_library,
                 limit=1,
                 provider=provider,
+                exclude_categories=exclude_categories,
+                exclude_adult=exclude_adult,
             )
             if res["total"] > 0:
                 available.append(field)
@@ -1479,6 +1551,22 @@ class CatalogDB:
                 (provider, content_type.value),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def get_distinct_item_categories(
+        self,
+        provider: str,
+        content_type: ContentType,
+    ) -> list[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT category
+                FROM catalog_items
+                WHERE provider = ? AND content_type = ? AND category IS NOT NULL AND category != ''
+                """,
+                (provider, content_type.value),
+            ).fetchall()
+            return [str(r["category"]) for r in rows]
 
     def get_cached_metadata(
         self,
