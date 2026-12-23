@@ -107,11 +107,13 @@ export interface LibraryRouteTarget {
 export function LibraryBrowser({
   selected,
   refreshKey = 0,
+  backLabel = "Library",
   onSelect,
   onClearSelected,
 }: {
   selected: LibraryRouteTarget | null;
   refreshKey?: number;
+  backLabel?: string;
   onSelect: (target: LibraryRouteTarget) => void;
   onClearSelected: () => void;
 }) {
@@ -654,7 +656,7 @@ export function LibraryBrowser({
           >
             <ArrowLeft className="size-3.5 md:size-4" />
             <span>
-              Back<span className="hidden md:inline"> to Library</span>
+              Back<span className="hidden md:inline"> to {backLabel}</span>
             </span>
           </Button>
           {item && (

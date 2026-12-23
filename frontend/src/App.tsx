@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Download,
   Library,
@@ -183,6 +183,9 @@ export function App() {
       ? window.location.hash
       : "#/library"
   );
+  const [detailReturnView, setDetailReturnView] = useState<"library" | "search">("library");
+  const returnScrollRef = useRef<number>(0);
+  const pendingScrollRef = useRef<number | null>(null);
   const [theaterMode, setTheaterMode] = useState(false);
   const [libraryRefreshKey, setLibraryRefreshKey] = useState(0);
   const [adultEnabled, setAdultEnabled] = useState(false);
@@ -322,6 +325,11 @@ export function App() {
       setLastLibraryTarget(route.libraryTarget);
       setLastLibraryHash(window.location.hash || "#/library");
     }
+    if (pendingScrollRef.current !== null && (view === "search" || view === "library")) {
+      const y = pendingScrollRef.current;
+      pendingScrollRef.current = null;
+      window.requestAnimationFrame(() => window.scrollTo(0, y));
+    }
   }, [route]);
 
   useEffect(() => {
@@ -351,9 +359,15 @@ export function App() {
     window.location.hash = `#/${next}`;
   }
 
-  function openLibraryItem(target: LibraryRouteTarget) {
+  function openLibraryItem(
+    target: LibraryRouteTarget,
+    from: "library" | "search" = "library"
+  ) {
+    returnScrollRef.current = window.scrollY;
+    setDetailReturnView(from);
     const qs = target.season ? `?season=${target.season}` : "";
     window.location.hash = `#/library/${target.contentType}/${encodeURIComponent(target.key)}${qs}`;
+    window.scrollTo(0, 0);
   }
 
   function openLiveChannel(channelId: string) {
@@ -488,7 +502,7 @@ export function App() {
         {visited.search && (
           <div className={route.view === "search" ? undefined : "hidden"}>
             <SearchBrowser
-              onOpenItem={openLibraryItem}
+              onOpenItem={(target) => openLibraryItem(target, "search")}
               onLibraryChanged={notifyLibraryChanged}
               refreshKey={adultRefreshKey}
             />
@@ -503,10 +517,17 @@ export function App() {
                   : lastLibraryTarget
               }
               refreshKey={libraryRefreshKey}
-              onSelect={openLibraryItem}
+              backLabel={detailReturnView === "search" ? "Search" : "Library"}
+              onSelect={(target) => openLibraryItem(target, "library")}
               onClearSelected={() => {
+                const targetView = detailReturnView;
+                const savedScroll = returnScrollRef.current;
+                setDetailReturnView("library");
                 setLastLibraryHash("#/library");
-                window.location.hash = "#/library";
+                setLastLibraryTarget(null);
+                pendingScrollRef.current = savedScroll;
+                window.location.hash =
+                  targetView === "search" ? "#/search" : "#/library";
               }}
             />
           </div>
