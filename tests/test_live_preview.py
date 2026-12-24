@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -543,6 +544,102 @@ class TestLiveStreamPreview(unittest.TestCase):
                 self.assertEqual(len(ep_links), 1)
                 self.assertIn("/series/testuser/testpass/30101.mp4", ep_links[0].url)
                 self.assertEqual(ep_links[0].show_name, "The Expanse")
+
+    @unittest.skipUnless(HAS_FLASK, "Flask is not installed")
+    def test_hevc_hev1_mp4_auto_probes_and_remuxes_with_hvc1_tag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads_dir = Path(tmp) / "downloads"
+            show_dir = downloads_dir / "knight"
+            show_dir.mkdir(parents=True)
+            hev1_mp4 = show_dir / "knight_s01e01.mp4"
+            hev1_mp4.write_bytes(b"raw-hev1")
+            hvc1_mp4 = show_dir / "knight_s01e02.mp4"
+            hvc1_mp4.write_bytes(b"raw-hvc1")
+            h264_mp4 = show_dir / "knight_s01e03.mp4"
+            h264_mp4.write_bytes(b"raw-h264")
+
+            with MockXtreamServer() as server:
+                cfg = ConnectionConfig(
+                    provider="xtream",
+                    url=server.url,
+                    username="testuser",
+                    password="testpass",
+                    downloads_dir=str(downloads_dir),
+                )
+                svc = XstreamService(config=cfg, cache_dir=tmp)
+                app = create_app(svc)
+                client = app.test_client()
+
+                # Pre-cache hvc1 and h264 files; leave knight_s01e01 uncached (legacy download).
+                svc.media_dir.mkdir(parents=True, exist_ok=True)
+                (svc.media_dir / "knight_s01e02.json").write_text(
+                    json.dumps(
+                        {
+                            "video_codec": "hevc",
+                            "video_tag": "hvc1",
+                            "audio_codec": "aac",
+                            "audio_channels": 2,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                (svc.media_dir / "knight_s01e03.json").write_text(
+                    json.dumps(
+                        {
+                            "video_codec": "h264",
+                            "video_tag": "avc1",
+                            "audio_codec": "ac3",
+                            "audio_channels": 6,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+                def _fake_probe(_target: Path) -> dict[str, object]:
+                    return {
+                        "video_codec": "hevc",
+                        "video_tag": "hev1",
+                        "audio_codec": "aac",
+                        "audio_channels": 2,
+                        "duration_sec": 2491.0,
+                    }
+
+                with (
+                    patch("xstream_util.web.shutil.which", return_value="/usr/bin/ffmpeg"),
+                    patch("xstream_util.web.probe_media_codecs", side_effect=_fake_probe) as m_probe,
+                ):
+                    info1 = client.get("/api/media/info?path=knight/knight_s01e01.mp4").get_json()
+                    info1_cached = client.get("/api/media/info?path=knight/knight_s01e01.mp4").get_json()
+                    info2 = client.get("/api/media/info?path=knight/knight_s01e02.mp4").get_json()
+
+                # Uncached hev1 file is probed once, persisted, and switched to remux mode.
+                self.assertEqual(m_probe.call_count, 1)
+                self.assertEqual(info1["mode"], "remux")
+                self.assertTrue(info1["will_transcode"])
+                self.assertEqual(info1_cached["mode"], "remux")
+                # Already-tagged hvc1 MP4 with AAC stays direct stream.
+                self.assertEqual(info2["mode"], "direct")
+                self.assertFalse(info2["will_transcode"])
+
+                captured_cmds: list[list[str]] = []
+
+                def _fake_popen(cmd: list[str], **kwargs: object) -> _FakeProc:
+                    captured_cmds.append(cmd)
+                    return _FakeProc(b"fmp4")
+
+                with (
+                    patch("xstream_util.web.shutil.which", return_value="/usr/bin/ffmpeg"),
+                    patch("xstream_util.web.subprocess.Popen", side_effect=_fake_popen),
+                ):
+                    r_hev1 = client.get("/media/stream?path=knight/knight_s01e01.mp4")
+                    r_h264 = client.get("/media/stream?path=knight/knight_s01e03.mp4")
+
+                self.assertEqual(r_hev1.status_code, 200)
+                self.assertEqual(r_h264.status_code, 200)
+                self.assertIn("-tag:v", captured_cmds[0])
+                self.assertEqual(captured_cmds[0][captured_cmds[0].index("-tag:v") + 1], "hvc1")
+                self.assertIn("copy", captured_cmds[0][captured_cmds[0].index("-c:a") + 1])
+                self.assertNotIn("-tag:v", captured_cmds[1])
 
 
 if __name__ == "__main__":

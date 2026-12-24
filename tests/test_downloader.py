@@ -16,6 +16,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from xstream_util.cli import main  # noqa: E402
+from unittest.mock import patch  # noqa: E402
 from xstream_util.downloader import (  # noqa: E402
     acquire_stream_lease,
     cancel_download_job,
@@ -25,8 +26,11 @@ from xstream_util.downloader import (  # noqa: E402
     has_active_stream,
     list_download_jobs,
     pause_active_downloads_for_stream,
+    probe_media_codecs,
     release_stream_lease,
+    remux_hevc_mp4_to_hvc1,
     resolve_download_path,
+    should_remux_hevc_to_hvc1,
     start_async_download,
 )
 from xstream_util.link_registry import (  # noqa: E402
@@ -35,7 +39,7 @@ from xstream_util.link_registry import (  # noqa: E402
     resolve_authorized_link,
 )
 from xstream_util.models import ContentType, StreamLink  # noqa: E402
-from xstream_util.provider import NotFoundError  # noqa: E402
+from xstream_util.provider import NotFoundError, ProviderError  # noqa: E402
 
 
 class RangeMockHandler(BaseHTTPRequestHandler):
@@ -48,6 +52,12 @@ class RangeMockHandler(BaseHTTPRequestHandler):
         return
 
     def do_GET(self) -> None:
+        if self.path.startswith("/empty"):
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
         if self.path.startswith("/slow_range"):
             range_hdr = self.headers.get("Range")
             start = 0
@@ -685,6 +695,121 @@ class TestDownloader(unittest.TestCase):
                     self.assertEqual(cancelled["status"], "cancelled")
                 finally:
                     release_stream_lease(state_dir, lease_id, cooldown_seconds=0.0)
+
+    def test_probe_video_tag_and_should_remux_hevc_to_hvc1(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mp4 = Path(tmp) / "show_s01e01.mp4"
+            mp4.write_bytes(b"fake")
+            mkv = Path(tmp) / "show_s01e01.mkv"
+            mkv.write_bytes(b"fake")
+
+            class _FakeRun:
+                returncode = 0
+                stdout = json.dumps(
+                    {
+                        "format": {"duration": "2491.5"},
+                        "streams": [
+                            {
+                                "codec_type": "video",
+                                "codec_name": "hevc",
+                                "codec_tag_string": "hev1",
+                            },
+                            {
+                                "codec_type": "audio",
+                                "codec_name": "aac",
+                                "channels": 2,
+                            },
+                        ],
+                    }
+                )
+
+            with (
+                patch("xstream_util.downloader.shutil.which", return_value="/usr/bin/ffprobe"),
+                patch("xstream_util.downloader.subprocess.run", return_value=_FakeRun()),
+            ):
+                info = probe_media_codecs(mp4)
+
+            self.assertEqual(info["video_codec"], "hevc")
+            self.assertEqual(info["video_tag"], "hev1")
+            self.assertEqual(info["audio_codec"], "aac")
+            self.assertEqual(info["audio_channels"], 2)
+            self.assertAlmostEqual(info["duration_sec"], 2491.5)
+
+            self.assertTrue(should_remux_hevc_to_hvc1(mp4, info))
+            self.assertFalse(should_remux_hevc_to_hvc1(mkv, info))
+            self.assertFalse(should_remux_hevc_to_hvc1(mp4, {**info, "video_tag": "hvc1"}))
+            self.assertFalse(should_remux_hevc_to_hvc1(mp4, {**info, "video_codec": "h264"}))
+
+    def test_remux_hevc_mp4_to_hvc1_atomic_and_safe_on_delete_or_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mp4 = Path(tmp) / "show_s01e01.mp4"
+            mp4.write_bytes(b"old-hev1-bytes")
+            captured_cmds: list[list[str]] = []
+
+            def _fake_ok(cmd: list[str], **kwargs: object) -> object:
+                captured_cmds.append(cmd)
+                Path(cmd[-1]).write_bytes(b"new-hvc1-bytes")
+
+                class _Res:
+                    returncode = 0
+
+                return _Res()
+
+            with (
+                patch("xstream_util.downloader.shutil.which", return_value="/usr/bin/ffmpeg"),
+                patch("xstream_util.downloader.subprocess.run", side_effect=_fake_ok),
+            ):
+                ok = remux_hevc_mp4_to_hvc1(mp4)
+
+            self.assertTrue(ok)
+            self.assertEqual(mp4.read_bytes(), b"new-hvc1-bytes")
+            self.assertIn("-tag:v", captured_cmds[0])
+            self.assertEqual(captured_cmds[0][captured_cmds[0].index("-tag:v") + 1], "hvc1")
+            self.assertIn("+faststart", captured_cmds[0])
+            self.assertEqual(list(Path(tmp).glob("*.tmp*")), [])
+
+            # If ffmpeg fails, original file stays intact and temp file is removed.
+            def _fake_fail(cmd: list[str], **kwargs: object) -> object:
+                Path(cmd[-1]).write_bytes(b"partial")
+
+                class _Res:
+                    returncode = 1
+
+                return _Res()
+
+            with (
+                patch("xstream_util.downloader.shutil.which", return_value="/usr/bin/ffmpeg"),
+                patch("xstream_util.downloader.subprocess.run", side_effect=_fake_fail),
+            ):
+                self.assertFalse(remux_hevc_mp4_to_hvc1(mp4))
+            self.assertEqual(mp4.read_bytes(), b"new-hvc1-bytes")
+            self.assertEqual(list(Path(tmp).glob("*.tmp*")), [])
+
+            # If target is deleted mid-remux, do not resurrect it.
+            def _fake_deleted(cmd: list[str], **kwargs: object) -> object:
+                Path(cmd[-1]).write_bytes(b"new-hvc1-bytes")
+                mp4.unlink()
+
+                class _Res:
+                    returncode = 0
+
+                return _Res()
+
+            with (
+                patch("xstream_util.downloader.shutil.which", return_value="/usr/bin/ffmpeg"),
+                patch("xstream_util.downloader.subprocess.run", side_effect=_fake_deleted),
+            ):
+                self.assertFalse(remux_hevc_mp4_to_hvc1(mp4))
+            self.assertFalse(mp4.exists())
+            self.assertEqual(list(Path(tmp).glob("*.tmp*")), [])
+
+    def test_download_empty_response_fails_and_removes_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "loki" / "loki_s01e03.mp4"
+            with RangeMockServer() as server:
+                with self.assertRaisesRegex(ProviderError, "empty file"):
+                    download_file(url=f"{server.url}/empty", dest_path=dest)
+            self.assertFalse(dest.exists())
 
 
 

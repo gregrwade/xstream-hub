@@ -204,6 +204,12 @@ def download_file(
                         last_flush = now
 
         total_size = dest_path.stat().st_size
+        if total_size == 0:
+            try:
+                dest_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise ProviderError("Provider returned an empty file (0 bytes)")
         if on_progress:
             on_progress(written, resumed_from, total_size, resumed)
         return DownloadResult(
@@ -232,7 +238,7 @@ def download_file(
 
 
 def probe_media_codecs(target: Path) -> dict[str, Any]:
-    """Probe duration, video/audio codec, and audio channels once after download completes."""
+    """Probe duration, video/audio codec, video tag, and audio channels once after download completes."""
     ffprobe_bin = shutil.which("ffprobe")
     if not ffprobe_bin or not target.is_file():
         return {}
@@ -243,7 +249,7 @@ def probe_media_codecs(target: Path) -> dict[str, Any]:
                 "-v",
                 "error",
                 "-show_entries",
-                "format=duration:stream=codec_type,codec_name,channels",
+                "format=duration:stream=codec_type,codec_name,codec_tag_string,channels",
                 "-of",
                 "json",
                 str(target),
@@ -275,6 +281,9 @@ def probe_media_codecs(target: Path) -> dict[str, Any]:
         cname = str(st.get("codec_name") or "").lower() or None
         if st_type == "video" and "video_codec" not in out and cname:
             out["video_codec"] = cname
+            vtag = str(st.get("codec_tag_string") or "").lower() or None
+            if vtag:
+                out["video_tag"] = vtag
         elif st_type == "audio" and "audio_codec" not in out and cname:
             out["audio_codec"] = cname
             ch = st.get("channels")
@@ -284,6 +293,69 @@ def probe_media_codecs(target: Path) -> dict[str, Any]:
                 except (TypeError, ValueError):
                     pass
     return out
+
+
+_HEVC_REMUX_EXTENSIONS = frozenset({".mp4", ".m4v", ".mov"})
+
+
+def should_remux_hevc_to_hvc1(target: Path, codec_info: dict[str, Any]) -> bool:
+    """Return True when an MP4-family file contains HEVC tagged as hev1 (breaks iOS WebKit)."""
+    return (
+        target.suffix.lower() in _HEVC_REMUX_EXTENSIONS
+        and str(codec_info.get("video_codec") or "").lower() == "hevc"
+        and str(codec_info.get("video_tag") or "").lower() == "hev1"
+    )
+
+
+def remux_hevc_mp4_to_hvc1(target: Path) -> bool:
+    """Losslessly remux an HEVC/hev1 MP4-family file to hvc1 with faststart.
+
+    Writes to a sibling temp file and atomically replaces ``target`` on success.
+    Returns True if ``target`` was updated, False if skipped or failed.
+    """
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin or not target.is_file():
+        return False
+    tmp_path = target.with_name(f".{target.stem}.hvc1.tmp{target.suffix}")
+    cmd = [
+        ffmpeg_bin,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        str(target),
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a?",
+        "-map",
+        "0:s?",
+        "-c",
+        "copy",
+        "-tag:v",
+        "hvc1",
+        "-movflags",
+        "+faststart",
+        str(tmp_path),
+    ]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode != 0 or not tmp_path.is_file() or tmp_path.stat().st_size <= 0:
+            tmp_path.unlink(missing_ok=True)
+            return False
+        if not target.is_file():
+            # File was deleted while remuxing; do not resurrect it.
+            tmp_path.unlink(missing_ok=True)
+            return False
+        tmp_path.replace(target)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
 
 
 def _write_job(job_file: Path, data: dict[str, Any]) -> None:
@@ -876,6 +948,42 @@ def _run_worker(job_file: Path) -> int:
                     format_bytes(result.total_size),
                     format_speed(avg_speed),
                 )
+
+                # Release the download lock before any post-download remux so queued
+                # downloads and live streams are never blocked by local disk I/O.
+                if should_remux_hevc_to_hvc1(dest_path, codec_info):
+                    allow_pause_interrupt = False
+                    if has_lock:
+                        try:
+                            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+                        except OSError:
+                            pass
+                        has_lock = False
+                    worker_logger.info(
+                        "Starting background HEVC hev1->hvc1 remux: token=%s file=%s",
+                        job["token"],
+                        job["slug_filename"],
+                    )
+                    if remux_hevc_mp4_to_hvc1(dest_path):
+                        if media_file.is_file():
+                            job["video_tag"] = "hvc1"
+                            try:
+                                job["total_size"] = dest_path.stat().st_size
+                            except OSError:
+                                pass
+                            job["updated_at"] = _utc_now_iso()
+                            _write_job(media_file, job)
+                        worker_logger.info(
+                            "Finished HEVC hev1->hvc1 remux: token=%s file=%s",
+                            job["token"],
+                            job["slug_filename"],
+                        )
+                    else:
+                        worker_logger.warning(
+                            "HEVC hev1->hvc1 remux skipped or failed: token=%s file=%s",
+                            job["token"],
+                            job["slug_filename"],
+                        )
                 return 0
             except _StreamPausedError:
                 pause_requested = False

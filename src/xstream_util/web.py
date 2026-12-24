@@ -23,7 +23,9 @@ from .downloader import (
     format_bytes,
     format_speed,
     pause_active_downloads_for_stream,
+    probe_media_codecs,
     release_stream_lease,
+    should_remux_hevc_to_hvc1,
 )
 from .library import _parent_show_slug, get_bookmark
 from .models import ContentType
@@ -498,22 +500,48 @@ def create_app(service: XstreamService | None = None) -> Any:
             pass
         return {}
 
+    def _cache_missing_media_codecs(target: Path, existing: dict[str, Any]) -> dict[str, Any]:
+        """Probe a local MP4-family file once if video_tag is missing, persisting to media cache."""
+        if target.suffix.lower() not in (".mp4", ".m4v", ".mov"):
+            return existing
+        if existing.get("video_tag"):
+            return existing
+        probed = probe_media_codecs(target)
+        if not probed:
+            return existing
+        merged = {**existing, **probed}
+        try:
+            svc.media_dir.mkdir(parents=True, exist_ok=True)
+            meta_file = svc.media_dir / f"{target.stem}.json"
+            tmp_file = meta_file.with_suffix(".json.tmp")
+            tmp_file.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+            tmp_file.replace(meta_file)
+        except OSError:
+            pass
+        return merged
+
     def _local_playback_plan(
         target: Path,
         *,
         transcode_param: str | None,
         has_ffmpeg: bool,
+        cached: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         ext = target.suffix.lower()
-        cached = _load_cached_media_codecs(target)
+        if cached is None:
+            cached = _load_cached_media_codecs(target)
         audio_codec = cached.get("audio_codec")
         audio_channels = cached.get("audio_channels")
         duration_sec = cached.get("duration_sec")
+        video_codec = cached.get("video_codec")
+        is_hevc = str(video_codec or "").lower() == "hevc"
+        needs_hvc1_tag = should_remux_hevc_to_hvc1(target, cached)
 
         if not has_ffmpeg or transcode_param == "0":
             return {
                 "will_transcode": False,
                 "copy_audio": False,
+                "tag_hvc1": False,
                 "mode": "direct",
                 "audio_codec": audio_codec,
                 "audio_channels": audio_channels,
@@ -523,6 +551,7 @@ def create_app(service: XstreamService | None = None) -> Any:
             return {
                 "will_transcode": True,
                 "copy_audio": False,
+                "tag_hvc1": is_hevc,
                 "mode": "transcode",
                 "audio_codec": audio_codec,
                 "audio_channels": audio_channels,
@@ -538,15 +567,17 @@ def create_app(service: XstreamService | None = None) -> Any:
                 return {
                     "will_transcode": True,
                     "copy_audio": False,
+                    "tag_hvc1": is_hevc,
                     "mode": "transcode",
                     "audio_codec": audio_codec,
                     "audio_channels": audio_channels,
                     "duration_sec": duration_sec,
                 }
-            if remux_ext:
+            if remux_ext or needs_hvc1_tag:
                 return {
                     "will_transcode": True,
                     "copy_audio": True,
+                    "tag_hvc1": is_hevc,
                     "mode": "remux",
                     "audio_codec": audio_codec,
                     "audio_channels": audio_channels,
@@ -555,18 +586,30 @@ def create_app(service: XstreamService | None = None) -> Any:
             return {
                 "will_transcode": False,
                 "copy_audio": False,
+                "tag_hvc1": False,
                 "mode": "direct",
                 "audio_codec": audio_codec,
                 "audio_channels": audio_channels,
                 "duration_sec": duration_sec,
             }
 
-        # No cached codec info yet: fall back instantly to extension rule.
+        # No cached codec info yet: fall back instantly to extension rule (plus hvc1 tag if known).
         if remux_ext:
             return {
                 "will_transcode": True,
                 "copy_audio": False,
+                "tag_hvc1": is_hevc,
                 "mode": "transcode",
+                "audio_codec": None,
+                "audio_channels": None,
+                "duration_sec": duration_sec,
+            }
+        if needs_hvc1_tag:
+            return {
+                "will_transcode": True,
+                "copy_audio": True,
+                "tag_hvc1": True,
+                "mode": "remux",
                 "audio_codec": None,
                 "audio_channels": None,
                 "duration_sec": duration_sec,
@@ -574,6 +617,7 @@ def create_app(service: XstreamService | None = None) -> Any:
         return {
             "will_transcode": False,
             "copy_audio": False,
+            "tag_hvc1": False,
             "mode": "direct",
             "audio_codec": None,
             "audio_channels": None,
@@ -611,6 +655,8 @@ def create_app(service: XstreamService | None = None) -> Any:
                 cmd.extend(["-c:a", "copy"])
             else:
                 cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ac", "2"])
+            if plan["tag_hvc1"]:
+                cmd.extend(["-tag:v", "hvc1"])
             cmd.extend(
                 [
                     "-avoid_negative_ts",
@@ -1047,10 +1093,14 @@ def create_app(service: XstreamService | None = None) -> Any:
         ext = target.suffix.lower()
         transcode_param = request.args.get("transcode")
         has_ffmpeg = bool(shutil.which("ffmpeg"))
+        cached = _load_cached_media_codecs(target)
+        if has_ffmpeg and transcode_param != "0":
+            cached = _cache_missing_media_codecs(target, cached)
         plan = _local_playback_plan(
             target,
             transcode_param=transcode_param,
             has_ffmpeg=has_ffmpeg,
+            cached=cached,
         )
         duration_sec = plan["duration_sec"]
         if duration_sec is None and plan["will_transcode"]:
