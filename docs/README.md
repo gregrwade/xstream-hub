@@ -62,12 +62,9 @@ See [config.example.toml](../config.example.toml) for a full template. Top-level
 - `XTREAM_ENABLE_CATEGORY_EXCLUSION`
 - `XTREAM_EXCLUDE_CATEGORIES`
 - `XTREAM_EXCLUDE_ADULT_FLAG`
-- `XTREAM_UNLOCK_PIN`
-- `XTREAM_UNLOCK_TTL_SECONDS`
+## Adult Content Filtering (Category & `is_adult` Exclusion)
 
-## Adult Mode (Category & `is_adult` Exclusion)
-
-By default, `xstream-hub` hides excluded categories and streams flagged with `is_adult=1` in **Live** and **Search** at **query time** (rows stay indexed in `catalog.db`, so unlocking/locking takes effect immediately with no re-sync). Already-bookmarked items in **Library** remain unaffected.
+By default, `xstream-hub` hides excluded categories and streams flagged with `is_adult=1` in **Live** and **Search** at **query time**. Already-bookmarked items in **Library** remain unaffected. There is no in-app PIN or runtime unlock — to access both filtered and unfiltered catalogs, run two separate instances (with separate `/data` volumes), one with filtering enabled and one with it disabled.
 
 ### Configure in `config.toml`
 Place these top-level keys **above** `[profiles.*]`:
@@ -79,20 +76,11 @@ enable_category_exclusion = true
 exclude_categories = ["ADULT", "XXX", "18+", "PORN"]
 # Also hide items flagged with is_adult=1 by the Xtream provider (default: true)
 exclude_adult_flag = true
-# PIN used to temporarily unlock filtered categories (default: "1234")
-unlock_pin = "1234"
-# Unlock session duration in seconds before auto-locking (3600 = 1 hour)
-unlock_ttl_seconds = 3600
 ```
 
 - **Disable filtering completely:** Set `enable_category_exclusion = false` (or `XTREAM_ENABLE_CATEGORY_EXCLUSION=false`) and restart the server.
 - **Filter by category names only (ignore Xtream's `is_adult` flag):** Set `exclude_adult_flag = false` (or `XTREAM_EXCLUDE_ADULT_FLAG=false`).
 - **Customize matched categories:** Edit `exclude_categories` (comma-separated via `XTREAM_EXCLUDE_CATEGORIES`). Matching is case-insensitive substring matching (e.g. `"ADULT"` matches `US | ADULT 18+`).
-
-### Temporarily Unlock / Re-lock in the Web UI
-- **Unlock:** Tap/click the **already-selected `Live` or `Search` tab** to open the PIN dialog, enter `unlock_pin` (default `1234`), and submit. This sets an expiring `HttpOnly` session cookie on the server (`POST /api/adult/unlock`) and immediately refreshes **Live** and **Search**.
-- **Unlocked indicator:** A small amber dot appears on the `Live` and `Search` tabs while excluded categories are unlocked.
-- **Re-lock:** Tap/click the active `Live` or `Search` tab again and click **Lock Now** (`POST /api/adult/lock`). Any active live stream stops immediately when re-locking, and excluded categories disappear from **Live** and **Search** right away (or wait for `unlock_ttl_seconds` to expire).
 
 *(After upgrading from an earlier version, run a cache refresh/clear once so `is_adult` flags from Xtream are populated in `catalog.db`.)*
 

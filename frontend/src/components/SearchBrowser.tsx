@@ -79,11 +79,9 @@ import type { LibraryRouteTarget } from "@/components/LibraryBrowser";
 export function SearchBrowser({
   onOpenItem,
   onLibraryChanged,
-  refreshKey = 0,
 }: {
   onOpenItem?: (target: LibraryRouteTarget) => void;
   onLibraryChanged?: () => void;
-  refreshKey?: number;
 } = {}) {
   const [mediaType, setMediaType] = useState<MediaTypeFilter>("all");
   const [inLibrary, setInLibrary] = useState(false);
@@ -188,7 +186,7 @@ export function SearchBrowser({
     return () => {
       cancelled = true;
     };
-  }, [activeFacet, mediaType, inLibrary, facetSearch, facetsOpen, refreshKey]);
+  }, [activeFacet, mediaType, inLibrary, facetSearch, facetsOpen]);
 
   const activeFilterEntries = Object.entries(filters).filter(([, v]) => v);
   const hasNarrowFilters = activeFilterEntries.length > 0;
@@ -244,11 +242,7 @@ export function SearchBrowser({
     return () => {
       cancelled = true;
     };
-  }, [mediaType, inLibrary, query, filters, offset, canSearch, refreshKey]);
-
-  useEffect(() => {
-    if (refreshKey > 0) setOffset(0);
-  }, [refreshKey]);
+  }, [mediaType, inLibrary, query, filters, offset, canSearch]);
 
   function setFacetFilter(param: string, value: string) {
     setFilters((prev) => {

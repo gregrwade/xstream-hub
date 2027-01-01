@@ -16,8 +16,6 @@ DEFAULT_SKIP_LANGUAGES: tuple[str, ...] = ()
 DEFAULT_ENABLE_CATEGORY_EXCLUSION = True
 DEFAULT_EXCLUDE_CATEGORIES: tuple[str, ...] = ("ADULT", "XXX", "18+", "PORN")
 DEFAULT_EXCLUDE_ADULT_FLAG = True
-DEFAULT_UNLOCK_PIN = "1234"
-DEFAULT_UNLOCK_TTL_SECONDS = 3600
 
 
 class ConfigError(Exception):
@@ -41,8 +39,6 @@ class ConnectionConfig:
     enable_category_exclusion: bool = DEFAULT_ENABLE_CATEGORY_EXCLUSION
     exclude_categories: tuple[str, ...] = DEFAULT_EXCLUDE_CATEGORIES
     exclude_adult_flag: bool = DEFAULT_EXCLUDE_ADULT_FLAG
-    unlock_pin: str = DEFAULT_UNLOCK_PIN
-    unlock_ttl_seconds: int = DEFAULT_UNLOCK_TTL_SECONDS
     title: str | None = None
     config_path: str | None = None
     data_dir: str | None = None
@@ -365,23 +361,6 @@ def load_config(
             file_data,
             "exclude_adult_flag",
             default=DEFAULT_EXCLUDE_ADULT_FLAG,
-        ),
-        unlock_pin=(
-            _pick_str(
-                overrides.get("unlock_pin"),
-                "XTREAM_UNLOCK_PIN",
-                file_data,
-                "unlock_pin",
-                default=DEFAULT_UNLOCK_PIN,
-            )
-            or DEFAULT_UNLOCK_PIN
-        ),
-        unlock_ttl_seconds=_pick_int(
-            overrides.get("unlock_ttl_seconds"),
-            "XTREAM_UNLOCK_TTL_SECONDS",
-            file_data,
-            "unlock_ttl_seconds",
-            default=DEFAULT_UNLOCK_TTL_SECONDS,
         ),
         title=profile_name or file_data.get("title"),
         config_path=str(loaded_config_path.resolve()) if loaded_config_path else None,

@@ -64,14 +64,12 @@ export function LiveBrowser({
   onClearChannel,
   theaterMode,
   onToggleTheater,
-  refreshKey = 0,
 }: {
   activeChannelId: string | null;
   onSelectChannel: (channelId: string) => void;
   onClearChannel: () => void;
   theaterMode?: boolean;
   onToggleTheater?: () => void;
-  refreshKey?: number;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [categories, setCategories] = useState<LiveCategory[]>([]);
@@ -159,7 +157,7 @@ export function LiveBrowser({
     return () => {
       cancelled = true;
     };
-  }, [refreshKey]);
+  }, []);
 
   // Load channels list
   useEffect(() => {
@@ -200,7 +198,7 @@ export function LiveBrowser({
     return () => {
       cancelled = true;
     };
-  }, [selectedCategory, isMobile, search, offset, refreshKey]);
+  }, [selectedCategory, isMobile, search, offset]);
 
   // Load active channel stream tokens
   useEffect(() => {

@@ -127,15 +127,13 @@ class TestCategoryExclusion(unittest.TestCase):
             self.assertEqual(db.search_catalog(content_type=ContentType.VOD, provider="auto")["total"], 3)
 
     @unittest.skipUnless(HAS_FLASK, "Flask is not installed")
-    def test_web_adult_unlock_lock_and_library_unaffected(self) -> None:
+    def test_web_filtering_enabled_and_library_unaffected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = ConnectionConfig(
                 provider="auto",
-                unlock_pin="1234",
                 enable_category_exclusion=True,
                 exclude_categories=("ADULT", "XXX", "18+"),
                 exclude_adult_flag=True,
-                unlock_ttl_seconds=3600,
             )
             svc = XstreamService(config=cfg, cache_dir=tmp, provider=_StaticProvider())
             # Seed a bookmarked item in Library with an excluded category name.
@@ -148,11 +146,6 @@ class TestCategoryExclusion(unittest.TestCase):
             app = create_app(svc)
             client = app.test_client()
 
-            # 1. Locked by default
-            st = client.get("/api/adult/status").get_json()
-            self.assertTrue(st["enabled"])
-            self.assertFalse(st["unlocked"])
-
             live_cats = [c["name"] for c in client.get("/api/live/categories").get_json()["categories"]]
             self.assertIn("US News", live_cats)
             self.assertNotIn("US | ADULT 18+", live_cats)
@@ -163,36 +156,14 @@ class TestCategoryExclusion(unittest.TestCase):
             vod_names = [i["name"] for i in client.get("/api/search?type=movie").get_json()["items"]]
             self.assertEqual(vod_names, ["Space Action"])
 
-            # Library stays unaffected even when locked.
+            # Library stays unaffected even when filtering is enabled.
             lib_names = [i["name"] for i in client.get("/api/search?type=movie&in_library=true").get_json()["items"]]
             self.assertEqual(lib_names, ["Secret Tape"])
 
-            # 2. Wrong PIN fails
-            bad = client.post("/api/adult/unlock", json={"pin": "9999"})
-            self.assertEqual(bad.status_code, 403)
-            self.assertFalse(client.get("/api/adult/status").get_json()["unlocked"])
-
-            # 3. Correct PIN unlocks Live and Search immediately without re-sync
-            ok = client.post("/api/adult/unlock", json={"pin": "1234"})
-            self.assertEqual(ok.status_code, 200)
-            self.assertTrue(ok.get_json()["unlocked"])
-            self.assertTrue(client.get("/api/adult/status").get_json()["unlocked"])
-
-            live_cats_u = [c["name"] for c in client.get("/api/live/categories").get_json()["categories"]]
-            self.assertIn("US | ADULT 18+", live_cats_u)
-
-            live_names_u = [i["name"] for i in client.get("/api/live").get_json()["items"]]
-            self.assertEqual(set(live_names_u), {"News HD", "Late Night", "Flagged Channel"})
-
-            vod_names_u = [i["name"] for i in client.get("/api/search?type=movie").get_json()["items"]]
-            self.assertEqual(set(vod_names_u), {"Space Action", "Secret Tape", "Flagged Movie"})
-
-            # 4. Re-lock hides them again immediately
-            lk = client.post("/api/adult/lock")
-            self.assertEqual(lk.status_code, 200)
-            self.assertFalse(lk.get_json()["unlocked"])
-            vod_names_l = [i["name"] for i in client.get("/api/search?type=movie").get_json()["items"]]
-            self.assertEqual(vod_names_l, ["Space Action"])
+            # Unlock/PIN endpoints have been removed.
+            self.assertEqual(client.get("/api/adult/status").status_code, 404)
+            self.assertEqual(client.post("/api/adult/unlock", json={"pin": "1234"}).status_code, 404)
+            self.assertEqual(client.post("/api/adult/lock").status_code, 404)
 
     @unittest.skipUnless(HAS_FLASK, "Flask is not installed")
     def test_disabled_exclusion_shows_everything(self) -> None:
@@ -207,11 +178,14 @@ class TestCategoryExclusion(unittest.TestCase):
             app = create_app(svc)
             client = app.test_client()
 
-            st = client.get("/api/adult/status").get_json()
-            self.assertFalse(st["enabled"])
-            self.assertTrue(st["unlocked"])
+            live_cats = [c["name"] for c in client.get("/api/live/categories").get_json()["categories"]]
+            self.assertIn("US | ADULT 18+", live_cats)
+
+            live_names = [i["name"] for i in client.get("/api/live").get_json()["items"]]
+            self.assertEqual(set(live_names), {"News HD", "Late Night", "Flagged Channel"})
+
             vod_names = [i["name"] for i in client.get("/api/search?type=movie").get_json()["items"]]
-            self.assertEqual(len(vod_names), 3)
+            self.assertEqual(set(vod_names), {"Space Action", "Secret Tape", "Flagged Movie"})
 
 
 if __name__ == "__main__":

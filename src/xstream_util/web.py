@@ -7,10 +7,8 @@ import json
 import logging
 import mimetypes
 import os
-import secrets
 import shutil
 import subprocess
-import threading
 import time
 import urllib.error
 import urllib.request
@@ -217,82 +215,6 @@ def create_app(service: XstreamService | None = None) -> Any:
     )
     svc.refresh_expired_caches_async()
     app = Flask(__name__)
-
-    _ADULT_COOKIE_NAME = "xstream_adult_unlock"
-    _unlock_lock = threading.Lock()
-    _unlock_sessions: dict[str, float] = {}
-
-    def _prune_expired_unlocks(now: float) -> None:
-        expired = [tok for tok, exp in _unlock_sessions.items() if exp <= now]
-        for tok in expired:
-            _unlock_sessions.pop(tok, None)
-
-    def _is_adult_unlocked() -> bool:
-        if not svc.adult_exclusion_enabled:
-            return True
-        token = request.cookies.get(_ADULT_COOKIE_NAME)
-        if not token:
-            return False
-        now = time.time()
-        with _unlock_lock:
-            _prune_expired_unlocks(now)
-            exp = _unlock_sessions.get(token)
-            return bool(exp is not None and exp > now)
-
-    @app.get("/api/adult/status")
-    def api_adult_status() -> Any:
-        return jsonify(
-            {
-                "enabled": svc.adult_exclusion_enabled,
-                "unlocked": _is_adult_unlocked(),
-                "ttl_seconds": int(svc.config.unlock_ttl_seconds),
-            }
-        )
-
-    @app.post("/api/adult/unlock")
-    def api_adult_unlock() -> Any:
-        payload = request.get_json(silent=True) or {}
-        pin = str(payload.get("pin") or "")
-        if not svc.verify_unlock_pin(pin):
-            return jsonify({"error": "Invalid PIN", "unlocked": False}), 403
-        ttl = int(svc.config.unlock_ttl_seconds)
-        token = secrets.token_urlsafe(32)
-        expires_at = time.time() + ttl
-        with _unlock_lock:
-            _prune_expired_unlocks(time.time())
-            _unlock_sessions[token] = expires_at
-        resp = jsonify(
-            {
-                "enabled": svc.adult_exclusion_enabled,
-                "unlocked": True,
-                "ttl_seconds": ttl,
-                "expires_at": expires_at,
-            }
-        )
-        resp.set_cookie(
-            _ADULT_COOKIE_NAME,
-            token,
-            max_age=ttl,
-            httponly=True,
-            samesite="Lax",
-            path="/",
-        )
-        return resp
-
-    @app.post("/api/adult/lock")
-    def api_adult_lock() -> Any:
-        token = request.cookies.get(_ADULT_COOKIE_NAME)
-        if token:
-            with _unlock_lock:
-                _unlock_sessions.pop(token, None)
-        resp = jsonify(
-            {
-                "enabled": svc.adult_exclusion_enabled,
-                "unlocked": not svc.adult_exclusion_enabled,
-            }
-        )
-        resp.delete_cookie(_ADULT_COOKIE_NAME, path="/")
-        return resp
 
     @app.before_request
     def _log_request_start() -> None:
@@ -941,7 +863,6 @@ def create_app(service: XstreamService | None = None) -> Any:
                 released_from=request.args.get("released_from") or None,
                 released_to=request.args.get("released_to") or None,
                 in_library=_parse_bool(request.args.get("in_library")),
-                include_excluded=_is_adult_unlocked(),
                 limit=limit,
                 offset=offset,
             )
@@ -961,7 +882,6 @@ def create_app(service: XstreamService | None = None) -> Any:
                     "fields": svc.available_facets(
                         content_type=ct,
                         in_library=in_lib,
-                        include_excluded=_is_adult_unlocked(),
                     ),
                 }
             )
@@ -980,7 +900,6 @@ def create_app(service: XstreamService | None = None) -> Any:
                 field,
                 content_type=ct,
                 in_library=in_lib,
-                include_excluded=_is_adult_unlocked(),
                 q=request.args.get("q") or None,
                 sort=sort,
                 limit=limit,
@@ -1146,7 +1065,6 @@ def create_app(service: XstreamService | None = None) -> Any:
         cats = svc.get_categories(
             ContentType.LIVE,
             search=search,
-            include_excluded=_is_adult_unlocked(),
         )
         return jsonify({"categories": [c.to_dict() for c in cats]})
 
@@ -1163,7 +1081,6 @@ def create_app(service: XstreamService | None = None) -> Any:
             ContentType.LIVE,
             category=category,
             search=search,
-            include_excluded=_is_adult_unlocked(),
         )
         total = len(items)
         page = items[offset : offset + limit]

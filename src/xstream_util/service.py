@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-import hmac
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -162,12 +161,6 @@ class XstreamService:
             self.config.enable_category_exclusion
             and (self.config.exclude_categories or self.config.exclude_adult_flag)
         )
-
-    def verify_unlock_pin(self, pin: str) -> bool:
-        expected = str(self.config.unlock_pin or "")
-        if not expected:
-            return False
-        return hmac.compare_digest(str(pin or ""), expected)
 
     def _is_excluded_category(self, category_name: str | None) -> bool:
         if not category_name or not self.config.enable_category_exclusion:
