@@ -1,12 +1,12 @@
 VERSION 1.0 (initial release)
-- add intelligence to stop multiple shows showing up in media library
-  - only begin this task after generating a plan and having it approved!
-  - e.g. expanse and expanse 4k, and any number of other filename additions
-  - study existing examples from media library and streaming service
-- add a way to login and limit to specific users by name or email address
-- add external access to the home network (reverse proxy, gui, etc)
-
+- improve file naming and strip language or 4K from naming
+  - have ai analyse current provider for trends and generate better default rules without AI?
+- add subscribed stream testing With notification
+- add config creation and editing ie installation without text editing. 
+  
 VERSION 1.1 (add subscription and scheduling)
+- add ai assisted stream replacement. Gather all info meanwhile!
+- have ai do all the stream selection based on search results. An auto mode that also tests the streams briefly. 
 - add per user history of what has been played back (little red line overlay under thumbnails)
 - add notifications via gmail and/or github
 - add series and season subscription buttons
@@ -39,12 +39,6 @@ IDEAS
   - add a page showing the visual representation of disk usage and what can be deleted.
 
 DONE
-- add ability to exclude certain categories and `is_adult=1` items at query time
-  - configurable via `config.toml` / `XTREAM_*` env vars (`enable_category_exclusion`, `exclude_categories`, `exclude_adult_flag`, `unlock_pin`, `unlock_ttl_seconds`)
-  - PIN unlock/lock dialog by tapping the active `Live` or `Search` tab (amber dot indicator while unlocked; `Library` unaffected)
-- show seek bar on streamed VOD/series using cached duration (with one-shot VOD duration backfill)
-- cache stream link resolution from `catalog.db` and tune `ffmpeg` startup probing flags
-- return to Search/Library origin and restore scroll position from item details
 - add auto pause of downloads when playing back a stream
 - keep SPA tab state across navigation with silent library auto-refresh
 - give the project a better name
